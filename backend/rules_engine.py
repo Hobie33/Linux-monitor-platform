@@ -1,4 +1,6 @@
+import json
 import os
+import socket
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -16,7 +18,7 @@ class Rule:
     - comparator: 比较符（默认 '>'，支持 '<'）
     - severity: 'warning' | 'critical'
     - consecutive: 连续满足 N 次才触发（抖动抑制）
-    - cooldown_sec: 冷却期（触发后在该时长内不重复触发）
+    - cooldown_sec: 冷却期（触发后在该时长内不重新开启告警）
     """
 
     def __init__(
@@ -39,19 +41,26 @@ class Rule:
 
         # 运行态
         self._streak = 0
-        self._last_trigger_at = 0.0
+        self._last_trigger_at = float("-inf")
+        self.active = False
 
     def check(self, value: Optional[float]) -> Optional[Dict[str, Any]]:
         """
-        返回触发上下文或 None。
+        返回触发或恢复上下文，状态无变化时返回 None。
         连续 N 次满足条件且过冷却期则触发。
         """
-        now = time.time()
+        now = time.monotonic()
         if value is None:
             self._streak = 0
             return None
 
         condition = (value > self.threshold) if self.comparator == ">" else (value < self.threshold)
+
+        if self.active:
+            if not condition:
+                self._streak = 0
+                return {"status": "resolved"}
+            return None
 
         if condition:
             self._streak += 1
@@ -64,6 +73,7 @@ class Rule:
                 # 重置 streak，以便下一轮再次累计
                 self._streak = 0
                 return {
+                    "status": "firing",
                     "name": self.name,
                     "metric": self.metric,
                     "threshold": self.threshold,
@@ -87,7 +97,7 @@ class RulesEngine:
         self.config = config or {}
         self.publish_fn = publish_fn
         self.rules: List[Rule] = []
-        self._host = os.uname().nodename if hasattr(os, "uname") else "unknown"
+        self._host = socket.gethostname()
         self._pid = os.getpid()
         self._load_rules()
 
@@ -146,9 +156,15 @@ class RulesEngine:
             ]
         }
 
+    def alert_key(self, rule):
+        return "local:" + json.dumps(
+            [self._host, rule.name, rule.metric, rule.comparator, rule.threshold],
+            ensure_ascii=False, separators=(",", ":"),
+        )
+
     def evaluate(self, metrics: Dict[str, Optional[float]]) -> None:
         """
-        遍历所有规则并发布触发事件（符合 v1 契约）。
+        遍历所有规则并发布触发或恢复事件（符合 v1 契约）。
         metrics 应包含：cpu, mem, disk, net_recv, net_sent。
         """
         for rule in self.rules:
@@ -159,6 +175,8 @@ class RulesEngine:
             # 构造契约事件
             evt = {
                 "id": str(uuid.uuid4()),
+                "alert_key": self.alert_key(rule),
+                "status": ctx["status"],
                 "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                 "level": "warning" if rule.severity == "warning" else "critical",
                 "type": "metric_threshold",  # 系统监控阈值事件
@@ -177,14 +195,13 @@ class RulesEngine:
                 },
                 "rule": {
                     "name": rule.name,
+                    "metric": rule.metric,
+                    "comparator": rule.comparator,
                     "threshold": rule.threshold,
                     "severity": rule.severity,
                 },
                 "version": "v1",
             }
 
-            try:
-                self.publish_fn(evt)
-            except Exception:
-                # 发布失败不应阻塞采样器
-                pass
+            self.publish_fn(evt)
+            rule.active = ctx["status"] == "firing"

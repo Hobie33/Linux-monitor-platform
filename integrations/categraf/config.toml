@@ -1,0 +1,19 @@
+# Adapted from flashcatcloud/categraf's MIT-licensed conf/config.toml.
+# Upstream: https://github.com/flashcatcloud/categraf/blob/main/conf/config.toml
+# Run this in an otherwise empty Categraf config directory for heartbeat-only use.
+
+[global]
+hostname = "ubuntu-app-01"
+interval = 15
+
+[log]
+file_name = "stdout"
+
+[heartbeat]
+enable = true
+url = "http://127.0.0.1:8000/v1/n9e/heartbeat"
+interval = 10
+headers = ["Authorization", "Bearer <FLEET_INGEST_TOKEN>"]
+timeout = 5000
+dial_timeout = 2500
+max_idle_conns_per_host = 10
