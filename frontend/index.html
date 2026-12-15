@@ -5,72 +5,52 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Linux 系统监控平台</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <style>
-    body{font-family:Arial,sans-serif;margin:0;padding:0;background:#f5f5f5;display:flex}
-    .sidebar{width:200px;background:#2c3e50;color:white;height:100vh;padding:20px 0;box-sizing:border-box}
-    .sidebar h2{text-align:center;margin:0 0 30px 0;font-size:18px;color:#ecf0f1}
-    .nav-item{display:block;padding:12px 20px;color:#bdc3c7;text-decoration:none;border-bottom:1px solid #34495e;cursor:pointer}
-    .nav-item:hover,.nav-item.active{background:#34495e;color:#ecf0f1}
-    .main-content{flex:1;padding:20px;overflow-y:auto}
-    .page{display:none}
-    .page.active{display:block}
-    .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:15px;margin-bottom:20px}
-    .card{background:white;padding:15px;border-radius:8px;box-shadow:0 2px 4px rgba(0,0,0,0.1);text-align:center}
-    .card h3{margin:0 0 10px 0;font-size:14px;color:#666}
-    .card .value{font-size:24px;font-weight:bold;margin:5px 0}
-    .card.normal .value{color:#27ae60}
-    .card.warning .value{color:#f39c12}
-    .card.critical .value{color:#e74c3c}
-    .charts{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px}
-    .chart-container{background:white;padding:15px;border-radius:8px;box-shadow:0 2px 4px rgba(0,0,0,0.1);height:220px}
-    .chart-container h3{margin:0 0 15px 0;font-size:16px;color:#333}
-    .table-wrapper{max-height:400px;overflow-y:auto}
-    table{width:100%;border-collapse:collapse;background:white;border-radius:8px;overflow:hidden;box-shadow:0 2px 4px rgba(0,0,0,0.1)}
-    th{background:#34495e;color:white;padding:12px;text-align:left;font-weight:bold}
-    td{padding:12px;border-bottom:1px solid #ecf0f1}
-    tr:hover{background:#f8f9fa}
-    th,td{border:1px solid #ddd;padding:6px;text-align:left;font-size:14px}
-    .status-chip{display:inline-block;padding:4px 8px;border-radius:999px;background:#eee;color:#666;font-size:12px}
-    .badge{display:inline-block;padding:2px 6px;border-radius:4px;font-size:12px;color:#fff}
-    .badge-warning{background:#f39c12}
-    .badge-critical{background:#e74c3c}
-    .badge-ok{background:#27ae60}
-    .row-warning{background:#fff8e6}
-    .row-critical{background:#ffecec}
-    .controls{display:flex;gap:10px;align-items:center;margin:10px 0}
-    .controls select,.controls input{padding:6px;border:1px solid #ccc;border-radius:4px}
-    .controls button{padding:6px 10px;border:1px solid #34495e;background:#34495e;color:#fff;border-radius:4px;cursor:pointer}
-    .controls button.secondary{background:#666;border-color:#666}
-    .table-wrapper thead th{position:sticky;top:0;z-index:1}
-    </style>
+    <link rel="stylesheet" href="fleet.css">
+    <script src="fleet.js" defer></script>
 </head>
 <body>
-    <div class="sidebar">
-        <h2>系统监控</h2>
-        <a class="nav-item active" onclick="showPage('overview')">系统概览</a>
-        <a class="nav-item" onclick="showPage('processes')">进程 Top-N</a>
-        <a class="nav-item" onclick="showPage('rules')">规则</a>
-        <a class="nav-item" onclick="showPage('events')">事件流</a>
-    </div>
-
-    <div class="main-content">
+    <aside class="sidebar">
+        <div class="brand">
+            <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <div><strong>Linux Monitor</strong><small>运维控制台</small></div>
+        </div>
+        <nav class="nav" aria-label="主导航">
+            <button type="button" class="nav-item" data-page="fleet" onclick="showPage('fleet')"><span aria-hidden="true">▦</span>设备管理</button>
+            <button type="button" class="nav-item active" data-page="overview" onclick="showPage('overview')"><span aria-hidden="true">⌁</span>本机概览</button>
+            <button type="button" class="nav-item" data-page="processes" onclick="showPage('processes')"><span aria-hidden="true">≡</span>进程排行</button>
+            <button type="button" class="nav-item" data-page="rules" onclick="showPage('rules')"><span aria-hidden="true">⚙</span>告警规则</button>
+            <button type="button" class="nav-item" data-page="events" onclick="showPage('events')"><span aria-hidden="true">◇</span>告警中心</button>
+        </nav>
+    </aside>
+    <main class="main-content">
+        <header class="topbar">
+            <div class="breadcrumb"><span>控制台</span><span aria-hidden="true">/</span><b id="currentSection">本机概览</b></div>
+            <span id="collectorStatus" class="status-chip topbar-status" role="status">采集状态待检查</span>
+        </header>
+        <div class="workspace">
         <!-- 系统概览页面 -->
         <div id="overview" class="page active">
-            <h1>系统监控概览</h1>
+            <div class="fleet-header">
+                <div><h1>本机概览</h1><p class="fleet-caption">CPU、内存、磁盘与网络</p></div>
+                <span class="status-chip" id="localSampleAt">等待首个采样</span>
+            </div>
             
             <!-- 状态卡片 -->
             <div class="cards">
                 <div class="card" id="cpu-card">
                     <h3>CPU 使用率</h3>
                     <div class="value" id="cpu-value">--</div>
+                    <progress class="metric-meter" id="cpu-meter" max="100" value="0" aria-label="CPU 使用率" hidden></progress>
                 </div>
                 <div class="card" id="memory-card">
                     <h3>内存使用率</h3>
                     <div class="value" id="memory-value">--</div>
+                    <progress class="metric-meter" id="memory-meter" max="100" value="0" aria-label="内存使用率" hidden></progress>
                 </div>
                 <div class="card" id="disk-card">
                     <h3>磁盘使用率</h3>
                     <div class="value" id="disk-value">--</div>
+                    <progress class="metric-meter" id="disk-meter" max="100" value="0" aria-label="磁盘使用率" hidden></progress>
                 </div>
                 <div class="card" id="network-card">
                     <h3>网络流量</h3>
@@ -82,26 +62,38 @@
             <div class="charts">
                 <div class="chart-container">
                     <h3>CPU 使用率 (%)</h3>
-                    <canvas id="cpuChart" width="400" height="200"></canvas>
+                    <div class="chart-canvas"><canvas id="cpuChart"></canvas></div>
                 </div>
                 <div class="chart-container">
                     <h3>内存使用率 (%)</h3>
-                    <canvas id="memoryChart" width="400" height="200"></canvas>
+                    <div class="chart-canvas"><canvas id="memoryChart"></canvas></div>
                 </div>
                 <div class="chart-container">
                     <h3>磁盘使用率 (%)</h3>
-                    <canvas id="diskChart" width="400" height="200"></canvas>
+                    <div class="chart-canvas"><canvas id="diskChart"></canvas></div>
                 </div>
                 <div class="chart-container">
                     <h3>网络流量 (Mbps)</h3>
-                    <canvas id="networkChart" width="400" height="200"></canvas>
+                    <div class="chart-canvas"><canvas id="networkChart"></canvas></div>
                 </div>
             </div>
         </div>
 
         <!-- 进程Top-N页面 -->
         <div id="processes" class="page">
-            <h1>进程 Top-N（按 CPU%）</h1>
+            <div class="fleet-header">
+                <div><h1>进程排行</h1><p class="fleet-caption">监控服务所在主机的进程资源占用</p></div>
+                <span class="status-chip" id="processSampleAt">等待采样</span>
+            </div>
+            <div class="table-panel">
+            <div class="controls">
+                <select id="processSort" aria-label="进程排序方式" onchange="changeProcessQuery()">
+                    <option value="cpu">按 CPU 排序</option><option value="mem">按内存排序</option>
+                </select>
+                <select id="processCount" aria-label="进程显示数量" onchange="changeProcessQuery()">
+                    <option value="10">Top 10</option><option value="25">Top 25</option><option value="50">Top 50</option>
+                </select>
+            </div>
             <div class="table-wrapper">
                 <table id="topTable">
                     <thead>
@@ -118,13 +110,16 @@
                     </tbody>
                 </table>
             </div>
+            </div>
         </div>
 
         <!-- 规则页面 -->
         <div id="rules" class="page">
-            <h1>当前规则</h1>
-            <div class="controls">
-                <span class="status-chip" id="rulesSummary">加载中...</span>
+            <div class="fleet-header"><div><h1>告警规则</h1>
+                <p class="fleet-caption">本机规则与已配置的业务组策略</p></div></div>
+            <section class="table-panel">
+            <div class="section-head"><h2>本机阈值</h2>
+                <span id="rulesSummary" class="status-chip">加载中</span>
             </div>
             <div class="table-wrapper">
                 <table id="rulesTable">
@@ -144,25 +139,110 @@
                     </tbody>
                 </table>
             </div>
+            </section>
+            <section class="table-panel" style="margin-top:14px">
+                <div class="section-head"><h2>业务组策略</h2></div>
+                <div class="table-wrapper">
+                    <table>
+                        <thead><tr><th>业务组</th><th>CPU 阈值</th><th>内存阈值</th><th>连续次数</th><th>失联间隔</th></tr></thead>
+                        <tbody id="groupRulesBody"><tr><td colspan="5">加载中…</td></tr></tbody>
+                    </table>
+                </div>
+            </section>
         </div>
+
+        <section class="page" id="fleet" aria-labelledby="fleetHeading">
+            <div class="fleet-header">
+                <div><h1 id="fleetHeading">设备管理</h1>
+                    <p class="fleet-caption">Categraf 设备状态与历史资源指标</p></div>
+                <span id="fleetLastRefresh" class="status-chip">等待设备数据</span>
+            </div>
+            <dl class="fleet-counts">
+                <div class="fleet-stat"><dt>纳管设备</dt><dd id="fleetTotal">—</dd></div>
+                <div class="fleet-stat online"><dt>在线</dt><dd id="fleet-online">—</dd></div>
+                <div class="fleet-stat offline"><dt>心跳失联</dt><dd id="fleet-offline">—</dd></div>
+                <div class="fleet-stat"><dt>待首次上报</dt><dd id="fleet-pending">—</dd></div>
+            </dl>
+            <div class="fleet-grid">
+                <section class="fleet-panel">
+                    <h2>设备列表</h2>
+                    <div class="fleet-filter">
+                        <input id="fleetSearch" aria-label="搜索设备" placeholder="名称、设备 ID 或业务组" oninput="filterFleet()">
+                        <select id="fleetGroup" aria-label="按业务组筛选" onchange="filterFleet()">
+                            <option value="">全部业务组</option>
+                        </select>
+                        <select id="fleetStatus" aria-label="按状态筛选" onchange="filterFleet()">
+                            <option value="">全部状态</option><option value="online">在线</option>
+                            <option value="offline">失联</option><option value="pending">待上报</option>
+                        </select>
+                    </div>
+                    <div class="table-wrapper">
+                        <table class="fleet-table">
+                            <thead><tr><th>设备</th><th>业务组</th><th>状态</th><th>CPU</th><th>内存</th><th>最后心跳</th></tr></thead>
+                            <tbody id="fleetRows"><tr><td colspan="6">正在加载设备</td></tr></tbody>
+                        </table>
+                    </div>
+                </section>
+                <section class="fleet-panel" id="fleetDetail" hidden>
+                    <div class="fleet-detail-title">
+                        <h2 id="fleetDetailTitle"></h2>
+                        <button type="button" class="fleet-button" onclick="openFleetEvents()">查看本机事件</button>
+                    </div>
+                    <p id="fleetDetailMeta" class="fleet-detail-meta"></p>
+                    <p id="fleetPolicy" class="fleet-policy"></p>
+                    <div class="fleet-detail-title">
+                        <strong>指标趋势</strong>
+                        <select id="fleetRange" class="fleet-button" aria-label="历史时间范围" onchange="refreshFleetHistory()">
+                            <option value="30">最近 30 分钟</option>
+                            <option value="60">最近 1 小时</option>
+                            <option value="360">最近 6 小时</option>
+                            <option value="1440">最近 24 小时</option>
+                        </select>
+                    </div>
+                    <div class="fleet-chart" id="fleetChartRegion" hidden><canvas id="fleetChart" aria-label="设备 CPU 和内存趋势"></canvas></div>
+                    <p id="fleetHistoryStatus" class="fleet-detail-meta"></p>
+                </section>
+            </div>
+        </section>
 
         <!-- 事件流页面 -->
         <div id="events" class="page">
-            <h1>事件流</h1>
-            <div class="controls">
-                <span class="status-chip" id="sseStatus">未连接</span>
-                <select id="filterLevel" onchange="onFilterChange()">
+            <div class="fleet-header">
+                <div><h1>告警中心</h1><p class="fleet-caption">按状态处理当前告警，或回看触发与恢复记录</p></div>
+                <span class="status-chip" id="sseStatus">事件流未连接</span>
+            </div>
+            <dl class="alert-counts">
+                <div class="fleet-stat urgent"><dt>待确认</dt><dd id="alarmFiring">—</dd></div>
+                <div class="fleet-stat attention"><dt>已确认 · 待恢复</dt><dd id="alarmAcknowledged">—</dd></div>
+                <div class="fleet-stat online"><dt>已恢复</dt><dd id="alarmResolved">—</dd></div>
+            </dl>
+            <div class="table-panel">
+            <div class="section-head">
+                <div class="console-tabs" role="group" aria-label="告警视图">
+                    <button type="button" data-alert-view="open" aria-pressed="true" onclick="setAlertView('open')">当前告警</button>
+                    <button type="button" data-alert-view="firing" aria-pressed="false" onclick="setAlertView('firing')">待确认</button>
+                    <button type="button" data-alert-view="resolved" aria-pressed="false" onclick="setAlertView('resolved')">已恢复</button>
+                    <button type="button" data-alert-view="history" aria-pressed="false" onclick="setAlertView('history')">事件历史</button>
+                </div>
+                <span class="fleet-detail-meta" id="alarmViewStatus" role="status"></span>
+            </div>
+            <div class="controls event-tools">
+                <select id="filterLevel" aria-label="按级别筛选" onchange="onFilterChange()">
                     <option value="all">全部级别</option>
-                    <option value="warning">warning</option>
-                    <option value="critical">critical</option>
+                    <option value="warning">警告</option>
+                    <option value="critical">严重</option>
                 </select>
-                <select id="filterType" onchange="onFilterChange()">
+                <select id="filterType" aria-label="按来源类别筛选" onchange="onFilterChange()">
                     <option value="all">全部类型</option>
-                    <option value="metric_threshold">metric_threshold</option>
-                    <option value="backend_start">backend_start</option>
+                    <option value="metric_threshold">本机阈值</option>
+                    <option value="backend_start">服务启动</option>
+                    <option value="nightingale_alert">夜莺告警</option>
+                    <option value="fleet_heartbeat">设备心跳</option>
+                    <option value="fleet_threshold">分组规则</option>
                 </select>
-                <input id="filterText" type="text" placeholder="关键字..." oninput="onFilterChange()" />
-                <button id="toggleStreamBtn" onclick="toggleStream()">暂停</button>
+                <input id="filterText" type="text" aria-label="搜索告警" placeholder="搜索规则、设备或消息" oninput="onFilterChange()" />
+                <button class="event-btn" id="toggleStreamBtn" onclick="toggleStream()">暂停</button>
+                <button id="eventHostScope" class="event-btn" type="button" onclick="setEventHostScope(null)" hidden></button>
             </div>
             <div class="table-wrapper">
                 <table id="eventsTable">
@@ -175,195 +255,142 @@
                             <th>指标</th>
                             <th>消息</th>
                             <th>源</th>
+                            <th>状态</th>
+                            <th>操作</th>
                         </tr>
                     </thead>
                     <tbody id="eventsTableBody">
-                        <tr><td colspan="7">等待事件...</td></tr>
+                        <tr><td colspan="9">等待事件...</td></tr>
                     </tbody>
                 </table>
             </div>
+            </div>
         </div>
-    </div>
+        </div>
+    </main>
+
+    <dialog id="processEvidenceDialog" class="evidence-dialog" aria-labelledby="evidenceTitle">
+        <div class="evidence-header">
+            <h2 id="evidenceTitle">CPU 告警的进程证据</h2>
+            <form method="dialog"><button>关闭</button></form>
+        </div>
+        <p id="evidenceSummary" class="evidence-note"></p>
+        <ol id="evidenceList" class="evidence-list"></ol>
+        <p id="evidenceNote" class="evidence-note"></p>
+    </dialog>
 
     <script>
     let currentPage = 'overview';
     let charts = {};
-    let data = {cpu: [], memory: [], disk: [], networkRecv: [], networkSent: []};
-    let maxDataPoints = 50;
+    let processPending = false;
+    let alerts = [];
+    let alertView = 'open';
+    let alertRequest = 0;
+    let alertTimer;
+    let alertFetchFailed = false;
+    const pageNames = {fleet: '设备管理', overview: '本机概览', processes: '进程排行', rules: '告警规则', events: '告警中心'};
+    const typeNames = {metric_threshold: '本机阈值', backend_start: '服务启动', nightingale_alert: '夜莺告警',
+        fleet_heartbeat: '设备心跳', fleet_threshold: '分组规则'};
+    const levelNames = {warning: '警告', critical: '严重', info: '信息'};
+    const stateNames = {firing: '待确认', acknowledged: '已确认', resolved: '已恢复'};
+    const chartColors = {text: '#a0b3c9', grid: '#26384d', cpu: '#6bafff', mem: '#64dfa8', disk: '#ffd080', recv: '#55d6d0', sent: '#c39ffc'};
     let config = {};
     let thresholds = {};
     let sse = null;
     let eventsList = [];
-    let eventFilter = { level: 'all', type: 'all', text: '' };
+    let eventLoadVersion = 0;
+    let eventFilter = { level: 'all', type: 'all', text: '', host: null };
     let streamPaused = false;
 
     // 页面切换
     function showPage(pageId) {
         // 更新导航状态
-        document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
-        event.target.classList.add('active');
+        document.querySelectorAll('.nav-item').forEach(item => {
+            const active = item.dataset.page === pageId;
+            item.classList.toggle('active', active);
+            if (active) item.setAttribute('aria-current', 'page');
+            else item.removeAttribute('aria-current');
+        });
+        document.getElementById('currentSection').textContent = pageNames[pageId];
         
         // 更新页面显示
         document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
         document.getElementById(pageId).classList.add('active');
         
         currentPage = pageId;
-        if (currentPage === 'rules') {
+        if (currentPage !== 'events') disconnectSSE();
+        if (currentPage === 'fleet') {
+            refreshFleet();
+        } else if (currentPage === 'overview') {
+            fetchData();
+        } else if (currentPage === 'processes') {
+            refreshTop();
+        } else if (currentPage === 'rules') {
             loadRules();
+            loadGroupRules();
         } else if (currentPage === 'events') {
-            refreshEvents();
-            if (!streamPaused) connectSSE();
-        } else {
-            disconnectSSE();
+            loadEventStream();
         }
     }
 
-    // 初始化图表
     function initCharts() {
-        const chartConfig = {
-            type: 'line',
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    x: {display: false},
-                    y: {beginAtZero: true, max: 100}
-                },
-                plugins: {
-                    legend: {display: false},
-                    tooltip: {
-                        enabled: true,
-                        mode: 'index',
-                        intersect: false,
-                        backgroundColor: 'rgba(0,0,0,0.8)',
-                        titleColor: '#fff',
-                        bodyColor: '#fff',
-                        borderColor: '#fff',
-                        borderWidth: 1,
-                        displayColors: true,
-                        callbacks: {
-                            title: function(context) {
-                                return '时间: ' + context[0].label;
-                            },
-                            label: function(context) {
-                                return context.dataset.label + ': ' + context.parsed.y.toFixed(2) + '%';
-                            }
-                        }
-                    }
-                },
-                elements: {point: {radius: 0, hoverRadius: 4}},
-                interaction: {
-                    mode: 'index',
-                    intersect: false
-                }
-            }
+        const specs = {
+            cpu: [['CPU', chartColors.cpu]],
+            memory: [['内存', chartColors.mem]],
+            disk: [['磁盘', chartColors.disk]],
+            network: [['接收', chartColors.recv], ['发送', chartColors.sent]],
         };
-
-        charts.cpu = new Chart(document.getElementById('cpuChart'), {
-            ...chartConfig,
-            data: {
-                labels: [],
-                datasets: [{
-                    label: 'CPU%',
-                    data: [],
-                    borderColor: '#3498db',
-                    backgroundColor: 'rgba(52, 152, 219, 0.1)',
-                    fill: true
-                }]
-            }
-        });
-
-        charts.memory = new Chart(document.getElementById('memoryChart'), {
-            ...chartConfig,
-            data: {
-                labels: [],
-                datasets: [{
-                    label: '内存%',
-                    data: [],
-                    borderColor: '#e74c3c',
-                    backgroundColor: 'rgba(231, 76, 60, 0.1)',
-                    fill: true
-                }]
-            }
-        });
-
-        charts.disk = new Chart(document.getElementById('diskChart'), {
-            ...chartConfig,
-            data: {
-                labels: [],
-                datasets: [{
-                    label: '磁盘%',
-                    data: [],
-                    borderColor: '#f39c12',
-                    backgroundColor: 'rgba(243, 156, 18, 0.1)',
-                    fill: true
-                }]
-            }
-        });
-
-        const networkConfig = {...chartConfig};
-        networkConfig.options.scales.y.max = undefined;
-        networkConfig.options.plugins.tooltip.callbacks.label = function(context) {
-            return context.dataset.label + ': ' + context.parsed.y.toFixed(2) + ' Mbps';
-        };
-        charts.network = new Chart(document.getElementById('networkChart'), {
-            ...networkConfig,
-            data: {
-                labels: [],
-                datasets: [
-                    {
-                        label: '接收',
-                        data: [],
-                        borderColor: '#27ae60',
-                        backgroundColor: 'rgba(39, 174, 96, 0.1)',
-                        fill: false
+        for (const [name, series] of Object.entries(specs)) {
+            const network = name === 'network';
+            charts[name] = new Chart(document.getElementById(name + 'Chart'), {
+                type: 'line',
+                data: {labels: [], datasets: series.map(([label, color]) => ({
+                    label, data: [], borderColor: color, backgroundColor: color + '25',
+                    fill: !network, tension: .2, pointRadius: 0, borderWidth: 2,
+                }))},
+                options: {
+                    responsive: true, maintainAspectRatio: false, animation: false,
+                    interaction: {mode: 'index', intersect: false},
+                    scales: {
+                        x: {ticks: {color: chartColors.text, maxTicksLimit: 5, maxRotation: 0},
+                            grid: {display: false}},
+                        y: {beginAtZero: true, ...(network ? {suggestedMax: 1} : {max: 100}),
+                            ticks: {color: chartColors.text, maxTicksLimit: 5}, grid: {color: chartColors.grid}},
                     },
-                    {
-                        label: '发送',
-                        data: [],
-                        borderColor: '#9b59b6',
-                        backgroundColor: 'rgba(155, 89, 182, 0.1)',
-                        fill: false
-                    }
-                ]
-            }
-        });
-        charts.network.options.plugins.legend.display = true;
+                    plugins: {
+                        legend: {display: network, labels: {color: chartColors.text, usePointStyle: true}},
+                        tooltip: {callbacks: {label: ctx =>
+                            `${ctx.dataset.label}：${ctx.parsed.y?.toFixed(1) ?? '—'}${network ? ' Mbps' : '%'}`}},
+                    },
+                },
+            });
+        }
     }
 
-    // 更新图表数据
-    function updateCharts(newData) {
-        const timestamp = new Date().toLocaleTimeString();
-        
-        ['cpu', 'memory', 'disk'].forEach(type => {
-            data[type].push(newData[type]);
-            if (data[type].length > maxDataPoints) {
-                data[type].shift();
-            }
-            
-            charts[type].data.labels.push(timestamp);
-            charts[type].data.datasets[0].data = [...data[type]];
-            if (charts[type].data.labels.length > maxDataPoints) {
-                charts[type].data.labels.shift();
-            }
-            charts[type].update('none');
-        });
+    function updateCharts(history) {
+        const keys = {cpu: ['cpu'], memory: ['mem'], disk: ['disk'], network: ['net_recv', 'net_sent']};
+        for (const [name, metrics] of Object.entries(keys)) {
+            const chart = charts[name];
+            chart.data.labels = history.ts.slice(-60);
+            metrics.forEach((metric, index) => { chart.data.datasets[index].data = history[metric].slice(-60); });
+            chart.update('none');
+        }
+    }
 
-        // 网络图表
-        data.networkRecv.push(newData.network_recv_mbps);
-        data.networkSent.push(newData.network_sent_mbps);
-        if (data.networkRecv.length > maxDataPoints) {
-            data.networkRecv.shift();
-            data.networkSent.shift();
+    async function refreshConsoleStatus() {
+        const badge = document.getElementById('collectorStatus');
+        try {
+            const res = await fetch(`${API_BASE}/api/health`);
+            if (!res.ok) throw new Error('health unavailable');
+            const health = await res.json();
+            badge.dataset.state = health.status;
+            badge.textContent = {ok: '采集正常', init: '采集启动中', degraded: '部分指标异常'}[health.status] || '状态未知';
+            badge.title = (health.missing_metrics || []).join('、');
+        } catch {
+            badge.dataset.state = 'offline';
+            badge.textContent = '后端未连接';
+            badge.title = '';
         }
-        
-        charts.network.data.labels.push(timestamp);
-        charts.network.data.datasets[0].data = [...data.networkRecv];
-        charts.network.data.datasets[1].data = [...data.networkSent];
-        if (charts.network.data.labels.length > maxDataPoints) {
-            charts.network.data.labels.shift();
-        }
-        charts.network.update('none');
     }
 
     // 更新状态卡片
@@ -372,31 +399,37 @@
         // CPU卡片
         const cpuCard = document.getElementById('cpu-card');
         const cpuValue = document.getElementById('cpu-value');
-        cpuValue.textContent = data.cpu.toFixed(1) + '%';
+        cpuValue.textContent = data.cpu == null ? '—' : data.cpu.toFixed(1) + '%';
         cpuCard.className = 'card ' + getThresholdClass(data.cpu, thresholds.cpu);
         
         // 内存卡片
         const memoryCard = document.getElementById('memory-card');
         const memoryValue = document.getElementById('memory-value');
-        memoryValue.textContent = data.memory.toFixed(1) + '%';
+        memoryValue.textContent = data.memory == null ? '—' : data.memory.toFixed(1) + '%';
         memoryCard.className = 'card ' + getThresholdClass(data.memory, thresholds.memory);
         
         // 磁盘卡片
         const diskCard = document.getElementById('disk-card');
         const diskValue = document.getElementById('disk-value');
-        diskValue.textContent = data.disk.toFixed(1) + '%';
+        diskValue.textContent = data.disk == null ? '—' : data.disk.toFixed(1) + '%';
         diskCard.className = 'card ' + getThresholdClass(data.disk, thresholds.disk);
         
         // 网络卡片
         const networkCard = document.getElementById('network-card');
         const networkValue = document.getElementById('network-value');
-        networkValue.textContent = `${data.network_recv_mbps.toFixed(1)} · ${data.network_sent_mbps.toFixed(1)} Mbps`;
-        const networkTotal = data.network_recv_mbps + data.network_sent_mbps;
+        networkValue.textContent = `${data.network_recv_mbps?.toFixed(1) ?? '—'} · ${data.network_sent_mbps?.toFixed(1) ?? '—'} Mbps`;
+        const networkTotal = data.network_recv_mbps == null || data.network_sent_mbps == null
+            ? null : data.network_recv_mbps + data.network_sent_mbps;
         networkCard.className = 'card ' + getThresholdClass(networkTotal, thresholds.network);
+        for (const name of ['cpu', 'memory', 'disk']) {
+            const meter = document.getElementById(name + '-meter');
+            meter.hidden = data[name] == null;
+            meter.value = data[name] ?? 0;
+        }
     }
 
     function getThresholdClass(value, threshold) {
-        if (!threshold) return 'normal';
+        if (value == null || !threshold) return 'normal';
         const w = Number(threshold.warning);
         const c = Number(threshold.critical);
         if (!isFinite(w) && !isFinite(c)) return 'normal';
@@ -416,54 +449,78 @@
               const apiData = await response.json();
               
               // API返回格式: {latest: {...}, history: {...}}
-              if (apiData.latest) {
+              if (apiData.latest?.ts) {
                   // 转换数据格式以匹配前端期望
                   const newData = {
-                      cpu: apiData.latest.cpu || 0,
-                      memory: apiData.latest.mem || 0,
-                      disk: apiData.latest.disk || 0,
-                      network_recv_mbps: apiData.latest.net_recv || 0,
-                      network_sent_mbps: apiData.latest.net_sent || 0
+                      cpu: apiData.latest.cpu,
+                      memory: apiData.latest.mem,
+                      disk: apiData.latest.disk,
+                      network_recv_mbps: apiData.latest.net_recv,
+                      network_sent_mbps: apiData.latest.net_sent
                   };
-                  updateCharts(newData);
+                  if (charts.cpu) updateCharts(apiData.history);
                   updateCards(newData);
+                  document.getElementById('localSampleAt').textContent = '最近采样 ' + apiData.latest.ts;
               }
           } catch (error) {
               console.error('获取数据失败:', error);
           }
       }
 
-     // 获取Top-N进程数据
+     function changeProcessQuery() {
+         document.getElementById('processSampleAt').textContent = '更新排序…';
+         refreshTop();
+     }
+
      async function refreshTop() {
-          if (currentPage !== 'processes') return;
-          
-          try {
-              const response = await fetch(`${API_BASE}/api/top?count=10&by=cpu`);
-              const apiData = await response.json();
-              
-              const tbody = document.getElementById('topTableBody');
-              tbody.innerHTML = '';
-              
-              // API返回格式: {top: [...], by: "cpu", count: 10}
-              const processes = apiData.top || [];
-              
-              processes.forEach(proc => {
-                  const row = tbody.insertRow();
-                  row.insertCell(0).textContent = proc.pid;
-                  row.insertCell(1).textContent = proc.user;
-                  row.insertCell(2).textContent = proc.name;
-                  row.insertCell(3).textContent = proc.cpu.toFixed(1) + '%';
-                  row.insertCell(4).textContent = proc.mem.toFixed(1) + '%';
-              });
-              
-              if (processes.length === 0) {
-                  tbody.innerHTML = '<tr><td colspan="5">暂无进程数据</td></tr>';
-              }
-          } catch (error) {
-              console.error('获取Top进程失败:', error);
-              document.getElementById('topTableBody').innerHTML = '<tr><td colspan="5">获取数据失败</td></tr>';
-          }
-      }
+         if (currentPage !== 'processes' || processPending) return;
+         processPending = true;
+         const sort = document.getElementById('processSort');
+         const count = document.getElementById('processCount');
+         const sortValue = sort.value;
+         const countValue = count.value;
+         const tbody = document.getElementById('topTableBody');
+         const stamp = document.getElementById('processSampleAt');
+         try {
+             const res = await fetch(`${API_BASE}/api/top?count=${countValue}&by=${sortValue}`);
+             if (!res.ok) throw new Error('process list unavailable');
+             const result = await res.json();
+             if (currentPage !== 'processes' || sortValue !== sort.value || countValue !== count.value) return;
+             tbody.replaceChildren();
+             for (const proc of result.top) {
+                 const row = tbody.insertRow();
+                 for (const value of [proc.pid, proc.user, proc.name, displayPercent(proc.cpu), displayPercent(proc.mem)]) {
+                     row.insertCell().textContent = value;
+                 }
+             }
+             if (!result.top.length) tbody.innerHTML = '<tr><td colspan="5" class="fleet-empty">暂无可读进程</td></tr>';
+             stamp.textContent = '最近采样 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+         } catch {
+             stamp.textContent = '进程采样暂不可用';
+         } finally {
+             processPending = false;
+         }
+     }
+
+     async function loadGroupRules() {
+         const tbody = document.getElementById('groupRulesBody');
+         try {
+             const res = await fetch(`${API_BASE}/api/fleet`);
+             if (!res.ok) throw new Error('group rules unavailable');
+             const {groups} = await res.json();
+             tbody.replaceChildren();
+             for (const [name, rule] of Object.entries(groups)) {
+                 const row = tbody.insertRow();
+                 for (const value of [name, displayPercent(rule.cpu_threshold), displayPercent(rule.memory_threshold),
+                     rule.consecutive, rule.offline_seconds + ' 秒']) {
+                     row.insertCell().textContent = value;
+                 }
+             }
+             if (!Object.keys(groups).length) tbody.innerHTML = '<tr><td colspan="5" class="fleet-empty">尚未配置业务组</td></tr>';
+         } catch {
+             tbody.innerHTML = '<tr><td colspan="5" class="fleet-empty">业务组策略暂不可用</td></tr>';
+         }
+     }
 
      async function loadRules() {
          try {
@@ -512,24 +569,94 @@
          return `${Number(th).toFixed(1)} %`;
      }
 
-     async function refreshEvents() {
+     async function loadEventStream() {
+         disconnectSSE();
+         loadAlertSnapshot();
+         const version = eventLoadVersion;
          try {
-             const response = await fetch(`${API_BASE}/api/events?limit=50`);
-             const apiData = await response.json();
-             eventsList = apiData.events || [];
+             const response = await fetch(`${API_BASE}/api/events?limit=200`);
+             if (!response.ok) throw new Error('无法读取事件');
+             const snapshot = await response.json();
+             if (version !== eventLoadVersion) return;
+             eventsList = snapshot.events;
              renderEvents();
+             if (!streamPaused) connectSSE(snapshot.cursor);
          } catch (error) {
-             const tbody = document.getElementById('eventsTableBody');
-             tbody.innerHTML = '<tr><td colspan="7">加载事件失败</td></tr>';
+             if (version === eventLoadVersion) {
+                 document.getElementById('sseStatus').textContent = '加载事件失败';
+             }
          }
+     }
+
+     async function acknowledgeEvent(sequence, button) {
+         button.disabled = true;
+         try {
+             const response = await fetch(`${API_BASE}/api/events/${sequence}/ack`, {method: 'POST'});
+             if (!response.ok && response.status !== 409) throw new Error('确认失败');
+             if (currentPage === 'events') await loadEventStream();
+         } catch (error) {
+             button.disabled = false;
+             button.textContent = '重试确认';
+         }
+     }
+
+     function setAlertView(view) {
+         alertView = view;
+         alerts = [];
+         alertFetchFailed = false;
+         document.querySelectorAll('[data-alert-view]').forEach(button => {
+             button.setAttribute('aria-pressed', String(button.dataset.alertView === view));
+         });
+         renderEvents();
+         loadAlertSnapshot();
+     }
+
+     async function loadAlertSnapshot() {
+         if (currentPage !== 'events') return;
+         const request = ++alertRequest;
+         const params = new URLSearchParams({status: alertView === 'history' ? 'open' : alertView, limit: '200'});
+         if (eventFilter.host) params.set('host', eventFilter.host);
+         if (eventFilter.level !== 'all') params.set('level', eventFilter.level);
+         if (eventFilter.type !== 'all') params.set('event_type', eventFilter.type);
+         try {
+             const response = await fetch(`${API_BASE}/api/alerts?${params}`);
+             if (!response.ok) throw new Error('alert queue unavailable');
+             const data = await response.json();
+             if (request !== alertRequest || currentPage !== 'events') return;
+             alertFetchFailed = false;
+             alerts = data.alerts;
+             for (const [id, status] of [['alarmFiring','firing'], ['alarmAcknowledged','acknowledged'], ['alarmResolved','resolved']]) {
+                 document.getElementById(id).textContent = data.counts[status];
+             }
+         } catch {
+             if (request !== alertRequest || currentPage !== 'events') return;
+             alertFetchFailed = true;
+         }
+         renderEvents();
+     }
+
+     function localTime(timestamp) {
+         const date = new Date(timestamp);
+         if (Number.isNaN(date.getTime())) return timestamp || '—';
+         return date.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
      }
 
      function renderEvents() {
          const tbody = document.getElementById('eventsTableBody');
          tbody.innerHTML = '';
-         const filtered = applyEventFilters(eventsList || []);
-         if (!filtered || filtered.length === 0) {
-             tbody.innerHTML = '<tr><td colspan="7">暂无事件</td></tr>';
+         const latestByAlert = new Map();
+         for (const evt of eventsList) {
+             if (evt.alert_key && !latestByAlert.has(evt.alert_key)) latestByAlert.set(evt.alert_key, evt.sequence);
+         }
+         const source = alertView === 'history' ? eventsList : alerts;
+         const filtered = applyEventFilters(source);
+         const summary = document.getElementById('alarmViewStatus');
+         summary.textContent = alertFetchFailed && alertView !== 'history'
+             ? '告警队列读取失败' : `${filtered.length} 条`;
+         if (!filtered.length) {
+             tbody.innerHTML = '<tr><td colspan="9" class="fleet-empty"></td></tr>';
+             tbody.rows[0].cells[0].textContent = alertView === 'history' ? '当前筛选没有匹配的历史事件'
+                 : alertFetchFailed ? '无法加载告警队列' : '当前筛选没有匹配的告警';
              return;
          }
          filtered.slice(0, 200).forEach(evt => {
@@ -543,22 +670,93 @@
              const src = evt.source ? summarizeSource(evt.source) : '';
              if (level === 'critical') row.className = 'row-critical';
              else if (level === 'warning') row.className = 'row-warning';
-             row.insertCell(0).textContent = ts;
+             const timeCell = row.insertCell(0);
+             timeCell.className = 'event-time';
+             timeCell.textContent = localTime(ts);
+             timeCell.title = ts;
              const lv = row.insertCell(1);
              const badge = document.createElement('span');
              badge.className = 'badge ' + (level === 'critical' ? 'badge-critical' : (level === 'warning' ? 'badge-warning' : 'badge-ok'));
-             badge.textContent = level || 'ok';
+             badge.textContent = levelNames[level] || '—';
              lv.appendChild(badge);
-             row.insertCell(2).textContent = type;
-             row.insertCell(3).textContent = ruleName;
-             row.insertCell(4).textContent = metric;
-             row.insertCell(5).textContent = msg;
-             row.insertCell(6).textContent = src;
+             row.insertCell(2).textContent = typeNames[type] || type;
+             const ruleCell = row.insertCell(3);
+             ruleCell.className = 'event-rule';
+             ruleCell.textContent = ruleName || '—';
+             row.insertCell(4).textContent = metric || (evt.rule?.value != null ? displayPercent(evt.rule.value) : '—');
+             const message = row.insertCell(5);
+             message.className = 'event-message';
+             message.textContent = msg;
+             if (Object.hasOwn(evt, 'process_evidence')) {
+                 const button = document.createElement('button');
+                 button.type = 'button';
+                 button.className = 'evidence-button';
+                 button.textContent = '查看进程证据';
+                 button.onclick = () => showProcessEvidence(evt);
+                 message.appendChild(button);
+             }
+             const origin = row.insertCell(6);
+             origin.className = 'event-source';
+             origin.textContent = src;
+             const state = document.createElement('span');
+             state.className = 'event-state ' + (evt.status || '');
+             state.textContent = stateNames[evt.status] || '—';
+             row.insertCell(7).appendChild(state);
+             const action = row.insertCell(8);
+             if (evt.status === 'firing' && (alertView !== 'history' || latestByAlert.get(evt.alert_key) === evt.sequence)) {
+                 const button = document.createElement('button');
+                 button.type = 'button';
+                 button.className = 'event-btn';
+                 button.textContent = '确认';
+                 button.onclick = () => acknowledgeEvent(evt.sequence, button);
+                 action.appendChild(button);
+             }
          });
+     }
+
+     function showProcessEvidence(evt) {
+         const dialog = document.getElementById('processEvidenceDialog');
+         const summary = document.getElementById('evidenceSummary');
+         const list = document.getElementById('evidenceList');
+         const note = document.getElementById('evidenceNote');
+         const evidence = evt.process_evidence;
+         list.replaceChildren();
+         const hostCPU = evt.metrics?.cpu;
+         const trigger = hostCPU == null ? '' : `触发时主机 CPU ${hostCPU.toFixed(1)}%。`;
+         if (!evidence) {
+             summary.textContent = `${trigger} 告警触发时没有近期可比较的进程样本。`;
+             note.textContent = '采集刚启动或中途失败时，平台会保留告警并标记证据缺失。';
+         } else {
+             summary.textContent = `${trigger} 触发前 ${evidence.age_sec} 秒取得最近一段进程采样；窗口长 ${evidence.window_sec} 秒。`;
+             for (const proc of evidence.processes) {
+                 const item = document.createElement('li');
+                 item.textContent = `${proc.name}（PID ${proc.pid}）· ${proc.cpu_seconds} CPU 秒 · 占主机逻辑 CPU 总容量 ${proc.host_capacity_percent}%`;
+                 list.appendChild(item);
+             }
+             if (!list.children.length) {
+                 const item = document.createElement('li');
+                 item.textContent = '这段窗口内没有可排名的进程 CPU 增量。';
+                 list.appendChild(item);
+             }
+             note.textContent = `在 ${evidence.logical_cpus} 个逻辑 CPU 上比较了 ${evidence.matched_processes}/${evidence.observed_processes} 个可读进程。该排名提供排查线索，根因需结合日志和业务情况验证。`;
+         }
+         dialog.showModal();
+     }
+
+     function setEventHostScope(host) {
+         eventFilter.host = host;
+         const indicator = document.getElementById('eventHostScope');
+         indicator.hidden = !host;
+         indicator.textContent = host ? `${host} ×` : '';
+         if (currentPage === 'events') {
+             renderEvents();
+             loadAlertSnapshot();
+         }
      }
 
      function applyEventFilters(list) {
          return list.filter(evt => {
+             if (eventFilter.host && evt.source?.host !== eventFilter.host) return false;
              if (eventFilter.level !== 'all' && (evt.level || '') !== eventFilter.level) return false;
              if (eventFilter.type !== 'all' && (evt.type || '') !== eventFilter.type) return false;
              const t = eventFilter.text.trim();
@@ -571,10 +769,14 @@
      }
 
      function onFilterChange() {
-         eventFilter.level = document.getElementById('filterLevel').value;
-         eventFilter.type = document.getElementById('filterType').value;
+         const level = document.getElementById('filterLevel').value;
+         const type = document.getElementById('filterType').value;
+         const changed = level !== eventFilter.level || type !== eventFilter.type;
+         eventFilter.level = level;
+         eventFilter.type = type;
          eventFilter.text = document.getElementById('filterText').value;
          renderEvents();
+         if (changed && currentPage === 'events') loadAlertSnapshot();
      }
 
      function summarizeMetrics(m) {
@@ -591,33 +793,42 @@
          const svc = s.service || '';
          const host = s.host || '';
          const pid = s.pid != null ? String(s.pid) : '';
-         return `${svc}@${host}#${pid}`;
+         return svc + (host ? `@${host}` : "") + (pid ? `#${pid}` : "");
      }
 
-     function connectSSE() {
+     function connectSSE(cursor) {
          const statusEl = document.getElementById('sseStatus');
          if (sse) sse.close();
-         sse = new EventSource(`${API_BASE}/api/events/stream`);
-         sse.onopen = () => { statusEl.textContent = '已连接'; };
-         sse.onerror = () => { statusEl.textContent = '连接错误'; };
+         sse = new EventSource(`${API_BASE}/api/events/stream?after=${cursor}`);
+         const connection = sse;
+         sse.onopen = () => { statusEl.textContent = '事件流在线'; statusEl.dataset.state = 'ok'; };
+         sse.onerror = () => { statusEl.textContent = '事件流重连中'; statusEl.dataset.state = ''; };
          sse.onmessage = (e) => {
              try {
                  const evt = JSON.parse(e.data);
-                 if (streamPaused) return;
+                 if (streamPaused || connection !== sse || evt.sequence <= cursor) return;
+                 cursor = evt.sequence;
                  eventsList.unshift(evt);
                  if (eventsList.length > 200) eventsList.pop();
-                 renderEvents();
+                 if (alertView === 'history') renderEvents();
+                 if (evt.alert_key && !alertTimer) {
+                     alertTimer = setTimeout(() => {
+                         alertTimer = undefined;
+                         if (currentPage === 'events' && !streamPaused) loadAlertSnapshot();
+                     }, 200);
+                 }
              } catch {}
          };
      }
 
      function disconnectSSE() {
+         eventLoadVersion += 1;
          const statusEl = document.getElementById('sseStatus');
          if (sse) {
              sse.close();
              sse = null;
          }
-         if (statusEl) statusEl.textContent = '未连接';
+         if (statusEl) { statusEl.textContent = '事件流未连接'; statusEl.dataset.state = ''; }
      }
 
      function toggleStream() {
@@ -625,13 +836,17 @@
          const btn = document.getElementById('toggleStreamBtn');
          btn.textContent = streamPaused ? '继续' : '暂停';
          if (currentPage === 'events') {
-             if (streamPaused) disconnectSSE();
-             else connectSSE();
+             if (streamPaused) {
+                 disconnectSSE();
+                 document.getElementById('sseStatus').textContent = '已暂停';
+             } else {
+                 loadEventStream();
+             }
          }
      }
 
     // API基础URL
-     const API_BASE = 'http://127.0.0.1:8000';
+     const API_BASE = `${location.protocol}//${location.hostname}:8000`;
 
      // 加载配置
      async function loadConfig() {
@@ -677,8 +892,13 @@
 
      // 初始化
      async function init() {
+         refreshConsoleStatus();
+         setInterval(refreshConsoleStatus, 6000);
          await loadConfig();
-         initCharts();
+         if (typeof Chart !== 'undefined') initCharts();
+         const requested = new URLSearchParams(location.search).get('page');
+         showPage(Object.hasOwn(pageNames, requested) ? requested : 'overview');
+         setInterval(() => { if (currentPage === 'fleet') refreshFleet(); }, 4000);
          
          // 定时刷新
          setInterval(() => {

@@ -1,0 +1,14 @@
+{
+  "thresholds": {"cpu": 80, "mem": 80, "disk": 90, "net_recv": 100, "net_sent": 100},
+  "fleet": {
+    "history_hours": 24,
+    "groups": {
+      "应用服务": {"cpu_threshold": 80, "memory_threshold": 85, "consecutive": 3, "offline_seconds": 35},
+      "验证环境": {"cpu_threshold": 90, "memory_threshold": 90, "consecutive": 2, "offline_seconds": 35}
+    },
+    "hosts": {
+      "ubuntu-app-01": {"name": "应用节点 01", "group": "应用服务"},
+      "ubuntu-lab-01": {"name": "验证节点 01", "group": "验证环境"}
+    }
+  }
+}

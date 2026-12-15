@@ -1,6 +1,7 @@
 PY=python3
 BACKEND_DIR=backend
 FRONTEND_DIR=frontend
+MONITOR_BIND ?= 127.0.0.1
 # 使用绝对路径，避免在子目录下写 ../.run 失败
 RUN_DIR=$(CURDIR)/.run
 
@@ -11,32 +12,37 @@ venv:
 	[ -d $(BACKEND_DIR)/venv ] || $(PY) -m venv $(BACKEND_DIR)/venv
 
 install: venv
-	$(BACKEND_DIR)/venv/bin/pip install -U pip
 	$(BACKEND_DIR)/venv/bin/pip install -r $(BACKEND_DIR)/requirements.txt
 
 start:
 	mkdir -p $(RUN_DIR)
-	( cd $(BACKEND_DIR) && nohup ./venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000 --reload > $(RUN_DIR)/backend.log 2>&1 & echo $$! > $(RUN_DIR)/backend.pid )
-	( cd $(FRONTEND_DIR) && nohup $(PY) -m http.server 8080 > $(RUN_DIR)/frontend.log 2>&1 & echo $$! > $(RUN_DIR)/frontend.pid )
+	@test ! -f "$(RUN_DIR)/backend.pid" && test ! -f "$(RUN_DIR)/frontend.pid" || { echo "Run make stop before starting again"; exit 1; }
+	( cd $(BACKEND_DIR) || exit 1; nohup ./venv/bin/uvicorn app:app --host "$(MONITOR_BIND)" --port 8000 > "$(RUN_DIR)/backend.log" 2>&1 & echo $$! > "$(RUN_DIR)/backend.pid" )
+	( cd $(FRONTEND_DIR) || exit 1; nohup $(PY) -m http.server 8080 --bind 127.0.0.1 > "$(RUN_DIR)/frontend.log" 2>&1 & echo $$! > "$(RUN_DIR)/frontend.pid" )
 
-up: install start
+up: install
+	$(MAKE) start
 
 down: stop
 
-restart: stop start
+restart: stop
+	$(MAKE) start
 
 stop:
-	[ -f $(RUN_DIR)/backend.pid ] && kill -TERM `cat $(RUN_DIR)/backend.pid` || true
-	[ -f $(RUN_DIR)/frontend.pid ] && kill -TERM `cat $(RUN_DIR)/frontend.pid` || true
-	sleep 1
-	[ -f $(RUN_DIR)/backend.pid ] && rm -f $(RUN_DIR)/backend.pid || true
-	[ -f $(RUN_DIR)/frontend.pid ] && rm -f $(RUN_DIR)/frontend.pid || true
-	# fallback: kill by command patterns
-	pgrep -f "./venv/bin/uvicorn app:app --host 127.0.0.1 --port 8000" | xargs -r kill -TERM || true
-	pgrep -f "python3 -m http.server 8080" | xargs -r kill -TERM || true
-	# fallback: kill by ports (8000/8080)
-	for PORT in 8000 8080; do \
-		ss -lntp | awk -v p=":$${PORT}" 'index($0,p){if(match($0,/pid=([0-9]+)/,m))print m[1]}' | xargs -r kill -TERM; \
+	@for SERVICE in backend frontend; do \
+		PID_FILE="$(RUN_DIR)/$$SERVICE.pid"; \
+		[ -f "$$PID_FILE" ] || continue; \
+		PID=$$(cat "$$PID_FILE"); \
+		case "$$PID" in ''|*[!0-9]*) echo "Invalid PID in $$PID_FILE"; exit 1;; esac; \
+		if [ "$$(readlink "/proc/$$PID/cwd")" = "$(CURDIR)/$$SERVICE" ]; then \
+			kill -TERM "$$PID" 2>/dev/null || true; \
+			for TRY in 1 2 3 4 5; do \
+				[ "$$(readlink "/proc/$$PID/cwd")" = "$(CURDIR)/$$SERVICE" ] || break; \
+				sleep 1; \
+			done; \
+			[ "$$(readlink "/proc/$$PID/cwd")" != "$(CURDIR)/$$SERVICE" ] || exit 1; \
+		fi; \
+		rm -f "$$PID_FILE"; \
 	done
 
 clean:

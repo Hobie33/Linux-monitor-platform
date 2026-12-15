@@ -12,3 +12,5 @@ __pycache__/
 node_modules/
 .run/
 *.log
+backend/data/
+.pytest_cache/

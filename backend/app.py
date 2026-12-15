@@ -1,164 +1,205 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-import psutil, asyncio, time, json, os, platform
+import asyncio
+import gzip
+import hmac
+import io
+import json
+import logging
+import os
+import sqlite3
+import time
+import uuid
+import zlib
 from collections import deque
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
-from typing import Optional
+from pathlib import Path
+from typing import Literal
+
+import psutil
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import ValidationError
+
+from event_store import EventStore, utc_now
+from fleet import Fleet, FleetConfig, Heartbeat
+from nightingale import NIGHTINGALE_BATCH
+from process_evidence import ProcessEvidence
 from rules_engine import RulesEngine
 
-app = FastAPI(title="Linux Monitor", version="0.2")
-app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
-)
 
-# 简单历史窗口（最近100秒；采样为1s，等于100个点）
-HIST = {"ts": deque(maxlen=100), "cpu": deque(maxlen=100),
-        "mem": deque(maxlen=100), "disk": deque(maxlen=100),
-        "net_recv": deque(maxlen=100), "net_sent": deque(maxlen=100)}
-EVENTS = deque(maxlen=200)
-LAST_ALERT_AT = {"cpu": 0.0, "mem": 0.0, "disk": 0.0, "net_recv": 0.0, "net_sent": 0.0}
-START_AT = time.time()
-LAST_SAMPLE_AT = 0.0
+LOGGER = logging.getLogger("uvicorn.error")
+BACKEND_DIR = Path(__file__).resolve().parent
+METRICS = ("cpu", "mem", "disk", "net_recv", "net_sent")
+HISTORY = deque(maxlen=100)
+STORE = EventStore(Path(os.environ.get("MONITOR_DB_PATH", BACKEND_DIR / "data" / "events.sqlite3")))
+CONFIG = {}
+RULES = None
+EVIDENCE = None
+FLEET = None
+START_AT = time.monotonic()
+LAST_SAMPLE_AT = None
+SSE_POLL_SECONDS = 0.5
 
-# 使用 /proc 统计网络字节，避免平台差异
-_last_t = time.time()
-_last_net = {"recv": 0, "sent": 0}
-
-CONFIG = {"thresholds": {"cpu": 80, "mem": 80, "disk": 90, "net_recv": 100, "net_sent": 100}}
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "config.json")
-RULES: Optional[RulesEngine] = None
 
 def read_net_bytes():
-    # Linux 使用 /proc/net/dev；其他平台回退到 psutil
-    if platform.system() == "Linux":
-        recv = 0
-        sent = 0
-        try:
-            with open("/proc/net/dev", "r") as f:
-                lines = f.readlines()[2:]
-            for ln in lines:
-                parts = ln.split(":")
-                if len(parts) != 2:
-                    continue
-                iface = parts[0].strip()
-                if iface == "lo":
-                    continue
-                fields = parts[1].split()
-                recv += int(fields[0])
-                sent += int(fields[8])
-        except Exception:
-            pass
-        return recv, sent
-    else:
-        try:
-            ni = psutil.net_io_counters()
-            return ni.bytes_recv, ni.bytes_sent
-        except Exception:
-            return 0, 0
+    counters = psutil.net_io_counters(pernic=True)
+    external = [entry for name, entry in counters.items() if name != "lo"]
+    return (sum(entry.bytes_recv for entry in external),
+            sum(entry.bytes_sent for entry in external))
 
 
-def read_mem_percent():
-    # Linux 优先从 /proc/meminfo 计算；其他平台使用 psutil
-    if platform.system() == "Linux":
-        try:
-            mt = ma = None
-            with open("/proc/meminfo", "r") as f:
-                for line in f:
-                    if line.startswith("MemTotal:"):
-                        mt = int(line.split()[1])
-                    elif line.startswith("MemAvailable:"):
-                        ma = int(line.split()[1])
-            if mt and ma:
-                used = (mt - ma) / mt * 100.0
-                return used
-        except Exception:
-            pass
+def read_memory():
     return psutil.virtual_memory().percent
 
 
+def read_disk():
+    return psutil.disk_usage("/").percent
+
+
+def publish_local_alert(event):
+    rule = event["rule"]
+    if event["status"] == "firing" and rule["metric"] == "cpu" and rule["comparator"] == ">":
+        event["process_evidence"] = EVIDENCE.for_alert() if EVIDENCE is not None else None
+    STORE.record([event], local=True)
+
+
 async def sampler():
-    global _last_t, _last_net
-    # 初始化网络字节
-    r0, s0 = read_net_bytes()
-    _last_net = {"recv": r0, "sent": s0}
-    while True:
-        now = time.time()
-        cpu = psutil.cpu_percent(interval=None)
-        mem = read_mem_percent()
-        disk = psutil.disk_usage("/").percent
+    previous_net = None
+    previous_time = None
+    failures = set()
 
-        # 计算网络速率（Mbps）
-        r1, s1 = read_net_bytes()
-        dt = max(1e-6, now - _last_t)
-        recv_mbps = (r1 - _last_net["recv"]) * 8 / dt / 1e6
-        sent_mbps = (s1 - _last_net["sent"]) * 8 / dt / 1e6
-        _last_net = {"recv": r1, "sent": s1}
-        _last_t = now
-
-        ts = datetime.now().strftime("%H:%M:%S")
-        HIST["ts"].append(ts)
-        HIST["cpu"].append(cpu)
-        HIST["mem"].append(mem)
-        HIST["disk"].append(disk)
-        HIST["net_recv"].append(recv_mbps)
-        HIST["net_sent"].append(sent_mbps)
-
-        # 记录采样时间
-        global LAST_SAMPLE_AT
-        LAST_SAMPLE_AT = time.time()
-
-        # 规则引擎评估（兼容 thresholds）
+    def read(name, fn):
         try:
-            if RULES is not None:
-                RULES.evaluate({
-                    "cpu": cpu, "mem": mem, "disk": disk,
-                    "net_recv": recv_mbps, "net_sent": sent_mbps
-                })
-        except Exception:
-            pass
+            value = fn()
+        except (OSError, psutil.Error, ValueError):
+            if name not in failures:
+                LOGGER.warning("Metric %s is unavailable", name, exc_info=True)
+            failures.add(name)
+            return None
+        if name in failures:
+            LOGGER.info("Metric %s is available again", name)
+            failures.remove(name)
+        return value
 
+    while True:
+        now = time.monotonic()
+        sample = {
+            "ts": datetime.now().strftime("%H:%M:%S"),
+            "cpu": read("cpu", psutil.cpu_percent),
+            "mem": read("mem", read_memory),
+            "disk": read("disk", read_disk),
+            "net_recv": None,
+            "net_sent": None,
+        }
+        net = read("network", read_net_bytes)
+        if (net is not None and previous_net is not None and now > previous_time
+                and all(new >= old for new, old in zip(net, previous_net))):
+            elapsed = now - previous_time
+            sample["net_recv"], sample["net_sent"] = (
+                (new - old) * 8 / elapsed / 1e6 for new, old in zip(net, previous_net)
+            )
+        previous_net, previous_time = net, now
+        HISTORY.append(sample)
+        global LAST_SAMPLE_AT
+        LAST_SAMPLE_AT = now
+        try:
+            RULES.evaluate(sample)
+        except sqlite3.Error:
+            LOGGER.exception("Unable to record local alert")
         await asyncio.sleep(1)
 
-@app.on_event("startup")
-async def boot():
-    # 加载配置文件
-    try:
-        if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                CONFIG.update(json.load(f))
-    except Exception:
-        pass
-    
-    # 初始化规则引擎与启动事件
-    def _publish(evt):
-        EVENTS.append(evt)
 
-    global RULES
+async def sample_process_evidence(evidence):
+    while True:
+        await run_in_threadpool(evidence.sample)
+        await asyncio.sleep(evidence.interval)
+
+
+async def sweep_fleet(fleet):
+    while True:
+        try:
+            await run_in_threadpool(fleet.sweep)
+        except sqlite3.Error:
+            LOGGER.exception("Unable to check fleet heartbeats")
+        await asyncio.sleep(3)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    global EVIDENCE, FLEET, RULES, START_AT, LAST_SAMPLE_AT
+    START_AT = time.monotonic()
+    LAST_SAMPLE_AT = None
+    HISTORY.clear()
+    config_path = Path(os.environ.get("MONITOR_CONFIG_PATH", BACKEND_DIR / "config.json"))
+    CONFIG.clear()
+    with config_path.open(encoding="utf-8") as config_file:
+        CONFIG.update(json.load(config_file))
+    STORE.initialize()
+    FLEET = Fleet(STORE, FleetConfig.model_validate(CONFIG.get("fleet", {})))
+    FLEET.initialize()
+    RULES = RulesEngine(CONFIG, publish_fn=publish_local_alert)
+    EVIDENCE = ProcessEvidence() if any(rule.metric == "cpu" and rule.comparator == ">"
+                                      for rule in RULES.rules) else None
+    for rule in RULES.rules:
+        rule.active = STORE.is_active(RULES.alert_key(rule))
+    STORE.record([{
+        "id": uuid.uuid4().hex, "timestamp": utc_now(), "level": "info",
+        "type": "backend_start", "message": "backend service started",
+        "source": {"service": "backend"}, "version": "v1",
+    }])
+    tasks = [asyncio.create_task(sampler())]
+    if EVIDENCE is not None:
+        tasks.append(asyncio.create_task(sample_process_evidence(EVIDENCE)))
+    if FLEET.config.hosts:
+        tasks.append(asyncio.create_task(sweep_fleet(FLEET)))
     try:
-        RULES = RulesEngine(CONFIG, publish_fn=_publish)
-        EVENTS.append({
-            "id": os.urandom(16).hex(),
-            "timestamp": datetime.utcnow().isoformat(timespec='milliseconds') + "Z",
-            "level": "info",
-            "type": "backend_start",
-            "message": "backend service started",
-            "source": {"service": "backend"},
-            "version": "v1"
-        })
-    except Exception:
-        RULES = None
-    asyncio.create_task(sampler())
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+app = FastAPI(title="Linux Monitor", version="0.6", lifespan=lifespan)
+origins = os.environ.get("MONITOR_UI_ORIGINS", "http://127.0.0.1:8080,http://localhost:8080")
+origins_list = [origin.strip() for origin in origins.split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware, allow_origins=origins_list,
+    allow_methods=["GET", "POST"], allow_headers=["Content-Type"],
+)
+
 
 @app.get("/api/data")
 def data():
-    latest = {k: (HIST[k][-1] if HIST[k] else None) for k in HIST}
-    return {"latest": latest, "history": {k: list(v) for k, v in HIST.items()}}
-
+    samples = HISTORY.copy()
+    keys = ("ts", *METRICS)
+    return {
+        "latest": samples[-1] if samples else dict.fromkeys(keys),
+        "history": {key: [sample[key] for sample in samples] for key in keys},
+    }
 
 
 @app.get("/api/config")
 def get_config():
-    return CONFIG
+    return {key: value for key, value in CONFIG.items() if key != "fleet"}
+
+
+@app.get("/api/fleet")
+def api_fleet():
+    return FLEET.inventory()
+
+
+@app.get("/api/fleet/hosts/{host_id}/history")
+def api_host_history(
+    host_id: str, minutes: int = Query(30, ge=1, le=1440), limit: int = Query(600, ge=2, le=2000),
+):
+    if host_id not in FLEET.config.hosts:
+        raise HTTPException(404, "Host is not configured")
+    return {"samples": FLEET.history(host_id, minutes, limit)}
 
 
 @app.get("/api/top")
@@ -195,71 +236,156 @@ def api_top(count: int = 10, by: str = "cpu"):
 
 @app.get("/api/metrics")
 def api_metrics():
-    def stats(arr):
-        if not arr:
-            return {"count": 0, "avg": None, "max": None}
-        vals = list(arr)
-        return {
-            "count": len(vals),
-            "avg": round(sum(vals)/len(vals), 2),
-            "max": round(max(vals), 2)
+    samples = HISTORY.copy()
+    stats = {"window_sec": len(samples)}
+    for metric in METRICS:
+        values = [sample[metric] for sample in samples if sample[metric] is not None]
+        stats[metric] = {
+            "count": len(values),
+            "avg": round(sum(values) / len(values), 2) if values else None,
+            "max": round(max(values), 2) if values else None,
         }
-    return {
-        "window_sec": len(HIST["ts"]),
-        "cpu": stats(HIST["cpu"]),
-        "mem": stats(HIST["mem"]),
-        "disk": stats(HIST["disk"]),
-        "net_recv": stats(HIST["net_recv"]),
-        "net_sent": stats(HIST["net_sent"])
-    }
+    return stats
 
 
 @app.get("/api/events")
-def api_events(limit: int = 50):
-    # 返回最近的事件（倒序）
-    data = list(EVENTS)[-limit:]
-    return {"events": data[::-1], "count": len(data)}
+def api_events(limit: int = Query(50, ge=1, le=200)):
+    events = STORE.recent(limit)
+    return {"events": events, "count": len(events), "cursor": events[0]["sequence"] if events else 0}
+
+
+@app.get("/api/alerts")
+def api_alerts(
+    status: Literal["open", "firing", "acknowledged", "resolved"] = "open",
+    limit: int = Query(100, ge=1, le=200),
+    host: str | None = Query(None, max_length=200),
+    level: Literal["info", "warning", "critical"] | None = None,
+    event_type: str | None = Query(None, max_length=60),
+):
+    return STORE.alert_snapshot(status, limit, host=host, level=level, event_type=event_type)
+
+
+async def stream_events(cursor):
+    last_sent = time.monotonic()
+    while True:
+        events = await run_in_threadpool(STORE.after, cursor)
+        if events:
+            for event in events:
+                cursor = event["sequence"]
+                yield f"id: {cursor}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            last_sent = time.monotonic()
+            continue
+        if time.monotonic() - last_sent >= 15:
+            yield ": keepalive\n\n"
+            last_sent = time.monotonic()
+        await asyncio.sleep(SSE_POLL_SECONDS)
 
 
 @app.get("/api/events/stream")
-async def api_events_stream():
-    """符合事件契约的 SSE 端点：GET /api/events/stream"""
-    from fastapi.responses import StreamingResponse
+def api_events_stream(after: int | None = Query(None, ge=0), last_event_id: str | None = Header(None)):
+    # Without a cursor, replay a recent window for existing SSE consumers.
+    latest = STORE.cursor()
+    try:
+        cursor = int(last_event_id) if last_event_id else after
+    except ValueError:
+        raise HTTPException(400, "Invalid Last-Event-ID") from None
+    if cursor is None:
+        recent = STORE.recent(200)
+        cursor = recent[-1]["sequence"] - 1 if recent else latest
+    if not 0 <= cursor <= latest:
+        raise HTTPException(400, "Event cursor is outside the stored history")
+    return StreamingResponse(
+        stream_events(cursor), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
-    async def event_generator():
-        idx = 0
-        while True:
-            await asyncio.sleep(0.5)
-            snapshot = list(EVENTS)
-            if idx < len(snapshot):
-                for evt in snapshot[idx:]:
-                    yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
-                idx = len(snapshot)
 
-    headers = {
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "Content-Type": "text/event-stream",
-    }
-    return StreamingResponse(event_generator(), headers=headers)
+@app.post("/api/events/{sequence}/ack")
+def acknowledge_event(sequence: int, request: Request):
+    # The operator UI is local by default; never proxy this endpoint publicly.
+    if request.headers.get("origin") and request.headers["origin"] not in origins_list:
+        raise HTTPException(403, "Origin is not allowed")
+    result = STORE.acknowledge(sequence)
+    if result is None:
+        raise HTTPException(404, "Event not found")
+    if not result:
+        raise HTTPException(409, "This event is no longer awaiting acknowledgement")
+    return {"status": "acknowledged"}
+
+
+def require_ingest_token(variable, authorization):
+    token = os.environ.get(variable)
+    if not token:
+        raise HTTPException(503, "This ingestion endpoint is disabled")
+    if not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
+        raise HTTPException(401, "Invalid ingestion credential", headers={"WWW-Authenticate": "Bearer"})
+
+
+async def bounded_request_body(request, limit):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            raise HTTPException(413, "Request body is too large")
+        body.extend(chunk)
+    return body
+
+
+@app.post("/v1/n9e/heartbeat")
+async def categraf_heartbeat(request: Request, authorization: str | None = Header(None)):
+    require_ingest_token("FLEET_INGEST_TOKEN", authorization)
+    limit = 128 * 1024
+    encoding = request.headers.get("Content-Encoding", "identity").lower()
+    if encoding not in ("identity", "gzip"):
+        raise HTTPException(415, "Unsupported heartbeat encoding")
+    body = await bounded_request_body(request, limit)
+    if encoding == "gzip":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(body)) as compressed:
+                body = compressed.read(limit + 1)
+        except (OSError, EOFError, zlib.error):
+            raise HTTPException(400, "Invalid gzip heartbeat") from None
+        if len(body) > limit:
+            raise HTTPException(413, "Decoded heartbeat is too large")
+    try:
+        heartbeat = Heartbeat.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "Invalid Categraf heartbeat") from None
+    if heartbeat.hostname not in FLEET.config.hosts:
+        raise HTTPException(404, "Host is not configured")
+    accepted = await run_in_threadpool(FLEET.heartbeat, heartbeat)
+    # Keep the Categraf heartbeat response envelope. No remote update is requested.
+    return {"err": "", "dat": {}, "accepted": accepted}
+
+
+@app.post("/api/integrations/nightingale/webhook")
+async def nightingale_webhook(request: Request, authorization: str | None = Header(None)):
+    require_ingest_token("NIGHTINGALE_WEBHOOK_TOKEN", authorization)
+    body = await bounded_request_body(request, 1024 * 1024)
+    try:
+        incoming = NIGHTINGALE_BATCH.validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "Expected a Nightingale Callback event array") from None
+    accepted = await run_in_threadpool(STORE.record, [event.to_event() for event in incoming])
+    return {"accepted": accepted, "ignored": len(incoming) - accepted}
 
 
 @app.get("/api/rules")
 def api_rules():
-    if RULES is None:
-        return {"rules": []}
-    return RULES.to_dict()
+    return RULES.to_dict() if RULES is not None else {"rules": []}
 
 
 @app.get("/api/health")
 def api_health():
-    now = time.time()
-    age = None if LAST_SAMPLE_AT == 0 else round(now - LAST_SAMPLE_AT, 2)
-    uptime = round(now - START_AT, 1)
-    status = "ok" if age is not None and age < 3.0 else "degraded" if age is not None else "init"
+    now = time.monotonic()
+    age = None if LAST_SAMPLE_AT is None else round(now - LAST_SAMPLE_AT, 2)
+    latest = HISTORY[-1] if HISTORY else None
+    missing = [metric for metric in METRICS if latest is not None and latest[metric] is None]
+    status = "init" if age is None else "ok" if age < 3 and not missing else "degraded"
     return {
         "status": status,
         "sampler_last_age_sec": age,
-        "backend_uptime_sec": uptime,
-        "events_buffer": {"size": len(EVENTS), "capacity": EVENTS.maxlen}
+        "missing_metrics": missing,
+        "backend_uptime_sec": round(now - START_AT, 1),
+        "events_buffer": {"size": len(STORE.recent(200)), "capacity": 200},
+        "event_cursor": STORE.cursor(),
     }
