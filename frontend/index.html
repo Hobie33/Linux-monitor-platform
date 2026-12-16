@@ -277,6 +277,7 @@
         <p id="evidenceSummary" class="evidence-note"></p>
         <ol id="evidenceList" class="evidence-list"></ol>
         <p id="evidenceNote" class="evidence-note"></p>
+        <p id="kernelEvidenceNote" class="evidence-note" hidden></p>
     </dialog>
 
     <script>
@@ -720,6 +721,12 @@
          const list = document.getElementById('evidenceList');
          const note = document.getElementById('evidenceNote');
          const evidence = evt.process_evidence;
+         const kernelNote = document.getElementById('kernelEvidenceNote');
+         const kernel = evt.kernel_evidence;
+         kernelNote.hidden = !Object.hasOwn(evt, 'kernel_evidence');
+         kernelNote.textContent = kernel
+             ? `内核调度证据（线程 ${kernel.tid}）：最近一次唤醒到运行 ${kernel.last_ms} ms，模块加载以来最大 ${kernel.max_ms} ms，共 ${kernel.samples} 次，最近样本距告警 ${kernel.age_sec} 秒。`
+             : '内核调度证据当前不可用。';
          list.replaceChildren();
          const hostCPU = evt.metrics?.cpu;
          const trigger = hostCPU == null ? '' : `触发时主机 CPU ${hostCPU.toFixed(1)}%。`;

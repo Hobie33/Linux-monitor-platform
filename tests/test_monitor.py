@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import app as monitor
 import process_evidence
+import kernel_evidence
 from event_store import EventStore
 from process_evidence import ProcessCPU, ProcessEvidence, compare_process_cpu
 from rules_engine import RulesEngine
@@ -121,6 +122,8 @@ def test_local_rule_does_not_recover_on_missing_data(store):
 
 def test_sampler_survives_one_disk_failure(store, monkeypatch):
     original_sleep = asyncio.sleep
+    ticks = iter(range(10))
+    monkeypatch.setattr(monitor, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     monkeypatch.setattr(monitor, "RULES", RulesEngine({}, lambda event: None))
     monkeypatch.setattr(monitor, "HISTORY", monitor.deque(maxlen=100))
     monkeypatch.setattr(monitor, "LAST_SAMPLE_AT", None)
@@ -207,6 +210,36 @@ def test_cpu_alert_persists_evidence_on_firing_only(store, monkeypatch):
     recent = EventStore(store.path).recent(3)
     assert [e["status"] for e in recent] == ["resolved", "acknowledged", "firing"]
     assert ["process_evidence" in e for e in recent] == [False, False, True]
+
+
+def test_kernel_evidence_checks_freshness_and_survives_alert_recovery(store, tmp_path, monkeypatch):
+    device = tmp_path / "linux_monitor_sched"
+    device.write_text("tid 42\nsamples 10\nlast_ns 2000000\nmax_ns 5000000\nupdated_ns 9000000000\n")
+    monkeypatch.setattr(kernel_evidence, "time", SimpleNamespace(monotonic_ns=lambda: 10_000_000_000))
+    monkeypatch.setattr(monitor, "read_kernel_evidence", lambda: kernel_evidence.read_kernel_evidence(device))
+    monkeypatch.setenv("MONITOR_KERNEL_EVIDENCE", "1")
+    rules = RulesEngine(
+        {"rules": [{"metric": "cpu", "threshold": 80, "consecutive": 1}]},
+        monitor.publish_local_alert,
+    )
+    rules.evaluate({"cpu": 90})
+    device.unlink()
+    assert kernel_evidence.read_kernel_evidence(device) is None
+    rules.evaluate({"cpu": 40})
+    recovered, fired = EventStore(store.path).recent(2)
+    assert "kernel_evidence" not in recovered
+    assert fired["kernel_evidence"] == {
+        "tid": 42, "samples": 10, "last_ms": 2.0, "max_ms": 5.0, "age_sec": 1.0,
+    }
+
+
+def test_kernel_evidence_rejects_stale_or_invalid_snapshot(tmp_path, monkeypatch):
+    device = tmp_path / "stats"
+    device.write_text("tid 42\nsamples 10\nlast_ns 2\nmax_ns 5\nupdated_ns 99\n")
+    monkeypatch.setattr(kernel_evidence, "time", SimpleNamespace(monotonic_ns=lambda: 7_000_000_000))
+    assert kernel_evidence.read_kernel_evidence(device) is None
+    device.write_text("malformed\n")
+    assert kernel_evidence.read_kernel_evidence(device) is None
 
 
 def test_alert_queue_uses_latest_state_and_filters_before_limiting(store, monkeypatch):

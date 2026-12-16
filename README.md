@@ -142,6 +142,10 @@ Categraf → POST /v1/n9e/heartbeat → 设备历史 + 业务组规则 → 统�
 
 本地验证时可以用 `MONITOR_CONFIG_PATH` 指定另一份规则配置文件，配合 `MONITOR_DB_PATH` 隔离验证事件。默认规则仍读取 `backend/config.json`。
 
+## 内核态课程实践扩展
+
+自编的 C 内核模块观察单个线程的唤醒到运行延迟，通过字符设备把结果交给平台。CPU 配额实验通过 cgroup v2，由 Linux 内核对受控任务组执行。构建、卸载、演示步骤和验收边界见 [内核态扩展说明](kernel/README.md)。
+
 ## 接入夜莺 Callback
 
 本项目接收夜莺默认的 Callback JSON 事件数组，不需要自定义请求体。参考 [夜莺 Callback 文档](https://n9e.io/zh/docs/notifications/callback)。
