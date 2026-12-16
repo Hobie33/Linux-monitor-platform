@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from event_store import EventStore, utc_now
 from fleet import Fleet, FleetConfig, Heartbeat
+from kernel_evidence import read_kernel_evidence
 from nightingale import NIGHTINGALE_BATCH
 from process_evidence import ProcessEvidence
 from rules_engine import RulesEngine
@@ -62,6 +63,8 @@ def publish_local_alert(event):
     rule = event["rule"]
     if event["status"] == "firing" and rule["metric"] == "cpu" and rule["comparator"] == ">":
         event["process_evidence"] = EVIDENCE.for_alert() if EVIDENCE is not None else None
+        if os.environ.get("MONITOR_KERNEL_EVIDENCE") == "1":
+            event["kernel_evidence"] = read_kernel_evidence()
     STORE.record([event], local=True)
 
 
