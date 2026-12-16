@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
+from agent_audit import recent_runs
 from event_store import EventStore, utc_now
 from fleet import Fleet, FleetConfig, Heartbeat
 from kernel_evidence import read_kernel_evidence
@@ -167,7 +168,7 @@ async def lifespan(app):
                 await task
 
 
-app = FastAPI(title="Linux Monitor", version="0.6", lifespan=lifespan)
+app = FastAPI(title="候鸟 · Linux CPU 调度诊断与告警平台", version="0.6", lifespan=lifespan)
 origins = os.environ.get("MONITOR_UI_ORIGINS", "http://127.0.0.1:8080,http://localhost:8080")
 origins_list = [origin.strip() for origin in origins.split(",") if origin.strip()]
 app.add_middleware(
@@ -375,6 +376,15 @@ async def nightingale_webhook(request: Request, authorization: str | None = Head
 @app.get("/api/rules")
 def api_rules():
     return RULES.to_dict() if RULES is not None else {"rules": []}
+
+
+@app.get("/api/agent-runs")
+def api_agent_runs(limit: int = Query(50, ge=1, le=100)):
+    try:
+        return {"runs": recent_runs(limit)}
+    except sqlite3.Error:
+        LOGGER.exception("Unable to read Agent tool audit records")
+        raise HTTPException(503, "Agent tool audit is unavailable") from None
 
 
 @app.get("/api/health")

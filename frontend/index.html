@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Linux 系统监控平台</title>
+    <title>候鸟 · Linux CPU 调度诊断与告警平台</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link rel="stylesheet" href="fleet.css">
     <script src="fleet.js" defer></script>
@@ -12,7 +12,7 @@
     <aside class="sidebar">
         <div class="brand">
             <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-            <div><strong>Linux Monitor</strong><small>运维控制台</small></div>
+            <div><strong>候鸟</strong><small>Linux 调度诊断</small></div>
         </div>
         <nav class="nav" aria-label="主导航">
             <button type="button" class="nav-item" data-page="fleet" onclick="showPage('fleet')"><span aria-hidden="true">▦</span>设备管理</button>
@@ -20,6 +20,7 @@
             <button type="button" class="nav-item" data-page="processes" onclick="showPage('processes')"><span aria-hidden="true">≡</span>进程排行</button>
             <button type="button" class="nav-item" data-page="rules" onclick="showPage('rules')"><span aria-hidden="true">⚙</span>告警规则</button>
             <button type="button" class="nav-item" data-page="events" onclick="showPage('events')"><span aria-hidden="true">◇</span>告警中心</button>
+            <button type="button" class="nav-item" data-page="agent-runs" onclick="showPage('agent-runs')"><span aria-hidden="true">◎</span>工具审计</button>
         </nav>
     </aside>
     <main class="main-content">
@@ -267,6 +268,19 @@
             </div>
         </div>
         </div>
+        <section id="agent-runs" class="page" aria-labelledby="agentRunsTitle">
+            <header class="fleet-header">
+                <div><h1 id="agentRunsTitle">Agent 工具审计</h1><p class="fleet-caption">本地工具的执行预算、内核限流和回收结果</p></div>
+                <button type="button" class="fleet-button" onclick="refreshAgentRuns()">刷新</button>
+            </header>
+            <div class="table-wrapper">
+                <table>
+                    <thead><tr><th>开始时间</th><th>工具 / 执行 ID</th><th>预算</th><th>状态</th><th>CPU 时间</th><th>观测到的限流周期</th><th>子进程回收</th></tr></thead>
+                    <tbody id="agentRunsBody"></tbody>
+                </table>
+            </div>
+            <p id="agentRunsStatus" class="evidence-note" role="status"></p>
+        </section>
     </main>
 
     <dialog id="processEvidenceDialog" class="evidence-dialog" aria-labelledby="evidenceTitle">
@@ -289,7 +303,7 @@
     let alertRequest = 0;
     let alertTimer;
     let alertFetchFailed = false;
-    const pageNames = {fleet: '设备管理', overview: '本机概览', processes: '进程排行', rules: '告警规则', events: '告警中心'};
+    const pageNames = {fleet: '设备管理', overview: '本机概览', processes: '进程排行', rules: '告警规则', events: '告警中心', 'agent-runs': '工具审计'};
     const typeNames = {metric_threshold: '本机阈值', backend_start: '服务启动', nightingale_alert: '夜莺告警',
         fleet_heartbeat: '设备心跳', fleet_threshold: '分组规则'};
     const levelNames = {warning: '警告', critical: '严重', info: '信息'};
@@ -331,6 +345,40 @@
             loadGroupRules();
         } else if (currentPage === 'events') {
             loadEventStream();
+        } else if (currentPage === 'agent-runs') {
+            refreshAgentRuns();
+        }
+    }
+
+    async function refreshAgentRuns() {
+        const body = document.getElementById('agentRunsBody');
+        const status = document.getElementById('agentRunsStatus');
+        const labels = {starting: '已登记 / 未确认结束', completed: '正常完成', timed_out: '超时终止',
+            failed: '工具执行失败', runner_error: '执行器异常'};
+        status.textContent = '正在读取记录…';
+        try {
+            const response = await fetch(`${API_BASE}/api/agent-runs`);
+            if (!response.ok) throw new Error('无法读取记录');
+            const {runs} = await response.json();
+            const rows = runs.map(run => {
+                const row = document.createElement('tr');
+                const sample = run.cpu_stat_sample;
+                const cleanup = run.cleanup_verified === true ? '已确认任务组清空'
+                    : run.cleanup_verified === false ? '任务组仍有进程' : '未确认';
+                const values = [new Date(run.started_at).toLocaleString(),
+                    `${run.tool} / ${run.run_id.slice(0, 10)}`,
+                    `${run.cpu_quota_percent}% 单核 / ${run.timeout_sec} 秒`,
+                    labels[run.status] ?? run.status,
+                    Number.isFinite(sample?.usage_usec) ? `${(sample.usage_usec / 1000).toFixed(1)} ms` : '—',
+                    sample?.nr_throttled ?? '—', cleanup];
+                for (const value of values) row.insertCell().textContent = value;
+                return row;
+            });
+            body.replaceChildren(...rows);
+            status.textContent = runs.length ? '计数来自任务组最后一次成功读取。' : '暂无工具执行记录。';
+        } catch {
+            body.replaceChildren();
+            status.textContent = '暂时无法读取工具审计。';
         }
     }
 
