@@ -1,5 +1,30 @@
-# Linux-monitor-platform
-轻量的 Linux 系统监控与可视化平台：后端使用 FastAPI + psutil 每秒采样，前端用 Chart.js 展示 CPU/内存/磁盘/网络的实时曲线与进程 Top-N。
+# 候鸟
+
+**Linux CPU 调度诊断与告警平台**
+
+候鸟从主机 CPU 告警出发，保留进程 CPU 用量与指定线程的调度等待证据，帮助排查 CPU 竞争和配额限流。FastAPI 与 psutil 提供本机指标，Categraf 心跳和夜莺 Callback 用于接入设备与外部告警。
+
+内核模块通过字符设备导出调度统计。[CPU 对照实验](kernel/README.md#cpu-诊断对照实验)在同一个逻辑核上依次运行基线、竞争和限额组，记录调度等待与 cgroup 计数。
+
+## Agent 工具执行预算与审计
+
+本地执行器模拟 Agent 调用两个预登记工具。每次调用有独立的执行 ID、systemd 临时服务和 cgroup v2。CPU 配额限制可消耗的 CPU 时间，运行时限到达后 systemd 终止整个任务组。控制台的「工具审计」通过只读接口查看状态、最近读取的内核计数及任务组清理结果。
+
+```sh
+# 有 systemd 用户管理器的 Linux 上，以普通用户执行
+python3 backend/agent_runner.py checksum --quota 25 --seconds 2
+python3 backend/agent_runner.py bounded-worker --quota 25 --seconds 2
+
+# WSL 用户总线未启动时，用系统管理器启动普通账号下的工具
+sudo python3 backend/agent_runner.py checksum --system-user "$(id -un)" --quota 25 --seconds 2
+sudo python3 backend/agent_runner.py bounded-worker --system-user "$(id -un)" --quota 25 --seconds 2
+```
+
+默认记录写入 `backend/data/agent-runs.sqlite3`。可以让后端和执行器使用同一个 `MONITOR_AGENT_DB_PATH`。如由系统管理员运行执行器，请给后端账号相应路径的只读访问权限。新记录先登记，结束后更新原执行 ID。执行器异常中断后若仅留下登记状态，应先核查对应的 systemd 单元。CPU 计数是任务组存活期间最后一次成功采到的累计值。任务组已经释放时仍可展示该样本。真正的结束原因取自 systemd，任务组是否清空取自 cgroup 状态。
+
+一次 WSL 2 并行实测中，两组都设置 25% 单核配额和 2 秒时限。校验任务正常返回，最后一次观测记录 1 个被限流周期。另一个任务以 `timeout` 结束，记录 20 个被限流周期，执行期间观察到 1 个子进程，结束后确认 cgroup 已清空。偶发一次限流也可能出现在正常任务中，所以限流次数不单独用来判断是否超时。
+
+本实验的执行边界是固定的本地工具。后端只提供读取接口，CPU 资源约束与不可信代码隔离分别由不同机制保障。
 
 ## 项目结构
 ```
