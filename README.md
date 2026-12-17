@@ -190,3 +190,9 @@ python -m pytest -q
 ```
 
 回归覆盖夜莺请求鉴权、批量校验、告警去重和乱序处理、确认与恢复、SQLite 重读、超过 200 条事件后续读，以及采样故障与恢复。进程证据测试覆盖 PID 复用、计数回退、证据过期、临时采集失败及快照跨告警状态保留。
+
+## 许可证
+
+- 项目自有代码与文档默认采用 [MIT](LICENSE)，另有许可声明的文件按其各自声明授权。
+- Linux 调度观测内核模块 [kernel/linux_monitor_sched.c](kernel/linux_monitor_sched.c) 开头标注为 GPL-2.0-only，完整条款见 [kernel/COPYING](kernel/COPYING)。
+- [Categraf 示例配置](integrations/categraf/config.toml) 保留原作者版权声明和[上游许可证](integrations/categraf/LICENSE)。
