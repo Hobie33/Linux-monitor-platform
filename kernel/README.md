@@ -7,7 +7,7 @@
 | 环节 | 实现与验收 |
 | --- | --- |
 | 观察 Linux 调度 | 自编 C 模块在内核侧接收 `sched_wakeup` 和 `sched_switch`。同一线程的有效事件对增加样本数 |
-| 字符设备 | `misc_register` 注册虚拟字符设备。用户态读取 `/dev/linux_monitor_sched`，模块通过 `seq_file` 返回格式化快照 |
+| 字符设备 | `misc_register` 注册虚拟字符设备。用户态读取 `/dev/linux_monitor_sched`，模块通过 `seq_file` 返回累计统计，另以 `/dev/linux_monitor_sched_events` 返回逐次配对样本 |
 | 告警 | 本机 CPU 上限触发时，读取近 5 秒有活动的内核快照，保存到 SQLite，并在证据对话框中展示 |
 | 限流 | systemd 为实验进程建独立 cgroup，设置 CPU 配额。通过 `cpu.max`、实耗 CPU 时间和 `nr_throttled` 验证 |
 | 调试与退出 | 核对目标内核、模块加载错误和设备输出。卸载时注销设备和回调，等待在途回调退出，再释放 PID 对象 |
@@ -23,13 +23,17 @@ make -C kernel
 sudo sh kernel/verify_module.sh kernel/linux_monitor_sched.ko
 ```
 
-如果构建树不在默认位置，可以传入 `make -C kernel KDIR=/path/to/matching/kernel/build`。测试脚本只追踪它启动的短时休眠任务，检查设备返回的 TID 和非零样本，结束时卸载该模块和回收任务。
+如果构建树不在默认位置，可以传入 `make -C kernel KDIR=/path/to/matching/kernel/build`。测试脚本只追踪它启动的短时休眠任务，检查两路设备返回的 TID、非零样本、环覆盖和读取方漏读计数，结束时卸载该模块和回收任务。
 
 本次实机运行的是 `6.6.87.2-microsoft-standard-WSL2`，开启了 `CONFIG_MODVERSIONS`，系统未提供默认的模块构建目录。验证时下载 [微软匹配的 WSL 内核源码](https://github.com/microsoft/WSL2-Linux-Kernel/releases/tag/linux-msft-wsl-6.6.87.2)，以 `/proc/config.gz` 为配置基础，在独立目录编译内核构建产物。用 `make vmlinux` 生成的 `vmlinux.symvers` 提供本模块所用内建符号的版本信息，将它作为该构建树里的 `Module.symvers`，再用 Kbuild 生成模块。只运行 `modules_prepare` 无法生成该符号表。运行中的 WSL 内核无需更换。
 
 接入平台演示时，使一个受控线程定期睡眠并醒来，传入它的 TID 加载模块。将字符设备通过本地设备权限授予指定监控服务账号的只读访问，再以该账号设置 `MONITOR_KERNEL_EVIDENCE=1` 启动服务。触发一次本机 CPU 上限告警，检查事件历史里的进程证据。默认设备权限是 0440。采集设备缺失、访问受限或样本已过期时仍保存 CPU 告警。
 
-模块只追踪一个线程，用持有引用的 PID 对象识别它。数字 TID 被重用时，记录不会接到新线程上。唤醒回调和调度回调使用同一个单调时钟；自旋锁下只更新时间戳和统计计数，读设备时先复制快照再格式化。最大值和样本数从模块加载开始累计。当前指标覆盖唤醒到上 CPU，不包含线程被抢占后持续 runnable 的全部等待。
+模块只追踪一个线程，用持有引用的 PID 对象识别它。数字 TID 被重用时，记录不会接到新线程上。唤醒回调和调度回调使用同一个单调时钟；自旋锁下更新时间戳、累计统计和环内的一条记录，读设备时复制有界快照，释放锁后格式化。最大值和样本数从模块加载开始累计。当前指标覆盖唤醒到上 CPU，不包含线程被抢占后持续 runnable 的全部等待。
+
+## 调度事件接口
+
+`/dev/linux_monitor_sched_events` 首行为 `v1 <tid> <加载单调时间_ns> <已覆盖总数> <记录数>`，后续每行依次为 `<序号> <上CPU单调时间_ns> <唤醒等待_ns>`，按序号升序排列。固定环为 256 个 24 字节条目，内核探针中无动态分配，来不及读走的记录会在环回后被覆盖。读取时在同一把锁下复制最多 6 KiB，格式化在锁外进行。旧版统计设备保持原格式。
 
 ## CPU 配额对照实验
 

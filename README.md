@@ -6,6 +6,66 @@
 
 内核模块通过字符设备导出调度统计。[CPU 对照实验](kernel/README.md#cpu-诊断对照实验)在同一个逻辑核上依次运行基线、竞争和限额组，记录调度等待与 cgroup 计数。
 
+## 保留 CPU 告警前后的调度证据
+
+后端启动时设置 `MONITOR_EVIDENCE_WINDOW=1`。模块在调度 tracepoint 中对指定线程的唤醒和首次上 CPU 配对，并在环形缓冲内保留最近 256 次匹配。后端约每 50 ms 读取 `/dev/linux_monitor_sched_events`，以模块加载代次和序号去重，并记录游标落后造成的漏读。旧版 `/dev/linux_monitor_sched` 保持最新值和累计统计接口，窗口也可使用旧模块采样。
+
+本机 CPU 上限告警保留告警前 2 秒及后 2 秒证据，并按事件 ID 写入 SQLite。告警中心的「查看进程证据」展示分段峰值和采集质量，完整窗口通过 `GET /api/events/{event_id}/evidence-window` 查询。两段样本按上 CPU 的时刻归类。每个窗口最多 8192 条，最多 16 个并行待完成窗口。窗口完成代表收集按时间到期，数据质量需同时查看采样来源、缺测及容量字段。已有 SQLite 告警无需迁移。
+
+`kernel_overwritten_total` 是当前模块代次内被内核环回收过的条目数，其中可能已被后端读取。`reader_missed_total` 是服务自启动以来根据序号确认漏读的累计条数。`unavailable_polls` 是读取环失败的累计次数。`capture_at_trigger` 和 `capture_at_close` 记录两时点的这些计数。配置读取权限时，同时为服务账号授予两个设备的只读访问。
+
+### 与按线程过滤的 perf 同口径测试
+
+先安装 `backend/requirements.txt` 并编译内核模块。实验目录需尚不存在，模块需事先卸载。用匹配 Linux 6.6 内核的测试机或虚拟机执行。
+
+```sh
+sudo python3 tools/benchmark_sched_ring.py --module kernel/linux_monitor_sched.ko \
+  --raw /path/to/new-lab-run --output result.json --rounds 12 --repeats 9
+```
+
+实验同时比较内核环、旧版 50 ms 最新值采样，以及按线程过滤相同 tracepoint 的 `perf record`。三组按同一告警时点和窗口统计。以上 CPU 时间相差不超过 100 µs 为匹配条件，计算匹配数与延迟误差。固定工作量对照单独比较空白、内核环加轮询、仅运行过滤版 perf 三种模式。报告同时给出完整 perf 文件大小、告警落库 JSON 字节数，以及统一二元组口径的双方窗口数据大小。告警由实验控制器发出，用于单独验证留存链路。
+
+### 与 ftrace 自动告警归档对照
+
+```sh
+sudo python3 tools/benchmark_ftrace_alerts.py --module kernel/linux_monitor_sched.ko   --raw /path/to/new-ftrace-run --output ftrace-result.json --rounds 12 --repeats 9 --buffer-kib 64
+```
+
+实验在 `tracefs` 中创建独立实例，仅开启同一目标线程的两个调度事件，按相同的告警时间进行归档。有快照接口时读取快照，缺少接口时在后窗口结束后暂停该实例、读取、恢复。候鸟和 ftrace 都按告警 ID 持久化到相同的 SQLite 表结构，并用过滤版 perf 核对事件。测量归档就绪时间、内核采集缓冲和归档大小。固定工作量轮次单独运行，稳态开销测试不含告警落库。`--buffer-kib` 每次设置 ftrace 的每 CPU 缓冲值，另用较小的值检查容量对结果的影响。运行前确认 `/sys/kernel/tracing/instances` 可用，脚本结束会卸载模块并移除专用实例。
+
+### 持续采集的开销对照
+
+```sh
+sudo python3 tools/benchmark_stream_collectors.py --module kernel/linux_monitor_sched.ko --raw /path/to/new-stream-run --output stream-result.json --ftrace-kib 16 --windows 3 --repeats 3
+```
+
+候鸟持续读取内核环，ftrace 从独立实例的 `trace_pipe` 连续排空，两个采集器都按 50 ms 批量读取、维护相同时间范围的历史，并在收到同类型告警后保存到 SQLite。两组交错独立执行，分别用持续过滤的 perf 校验可比的样本保留率。脚本在已有 CPU、memory 控制器的 cgroup v2 层级下，为每次采集器运行建立独立的临时 cgroup，读取 `cpu.stat`、`memory.current` 和 PSS。内核缓冲大小独立报告，避免与 cgroup 内存重复加总。受其他任务上下文影响的内核采集成本不能靠采集器 cgroup 完整归因。
+
+另运行 `tools/benchmark_stream_cpu.py` 可测固定工作量的组合 CPU。目标线程和采集进程进入同一个临时 cgroup，并加入无采集的空白组。采样区间内不执行 perf 和告警归档。
+
+## CPU 告警归因
+
+启用 `MONITOR_EVIDENCE_WINDOW=1`，使用逐次环版本的内核模块追踪一个存活线程。后端每约 200 ms 读取目标线程所在的 cgroup v2，包括 `cpu.stat`、`cpu.max`、`cpu.pressure`，并采集主机 CPU PSI 供查看。归因随窗口落库，告警中心可展开资源证据时间线。建议将目标服务置于专用 cgroup，保证服务账号对两路内核设备和相关 procfs、cgroup 文件有读取权限。同核竞争判定需要目标线程只允许运行在一个逻辑 CPU。
+
+- **同核竞争**：同一个窗口有逐次唤醒等待，目标 cgroup CPU PSI 上升，且同核非空闲时间减目标 cgroup CPU 用量后仍有持续的外部活动迹象。
+- **配额限流**：目标 cgroup 有直接配置的 CPU 配额，窗口内 `nr_throttled` 与 `throttled_usec` 均达到判定阈值。
+- **两者同时出现**：两条证据链均成立，至少一个资源采样区间同时出现限流和外部繁忙信号。
+- **归因证据不足**：覆盖低于窗口的 75%、观测对象变化、祖先配额影响难以分离，或证据未满足条件。它也是空闲对照的预期结果。
+
+主机 PSI 供上下文查看。时间线中的外部活动估计基于逻辑 CPU 计数减去整个目标 cgroup 的用量，受 jiffy 和读数时差影响。结论针对观察窗口与目标 cgroup，同组其他工作负载、可迁移线程、祖先配额和短时缺测都可能限制判定。
+
+```sh
+sudo python3 tools/benchmark_cpu_diagnosis.py --module kernel/linux_monitor_sched.ko --database /tmp/bird-diagnosis.sqlite --output diagnosis.json --repeats 3
+```
+
+脚本用临时 cgroup 分别构造空闲、设配额但未耗尽、同核竞争、直接配额耗尽、竞争与限流并存五组场景，由实验控制器发出告警。输出保留预期标签、实际标签及证据，便于复核误判和不确定结果。运行前确保候鸟模块未被其他服务使用。
+
+### 与 Coroot CPU Inspection 对照
+
+先用 `tools/record_coroot_comparison.py` 实采相同的故障窗口，保留配套候鸟 JSON 与 SQLite。`tools/compare_coroot_replay.py prepare` 将同批窗口里的 Linux 计数换算成 Coroot 检查需要的速率。对照使用 [Coroot 提交 8046c056](https://github.com/coroot/coroot/tree/8046c0567342a3840d0adbe42d96b3e9f939bf8b)，把 `tools/coroot_cpu_replay_test.go` 作为新测试文件复制到上游 `auditor` 目录。Go 1.25.5 的构建环境运行 `go test -c -o bird-coroot-auditor.test ./auditor`。随后设定 `BIRD_COROOT_INPUT` 和 `BIRD_COROOT_OUTPUT`，执行生成的测试二进制并用 `-test.run ^TestBirdCPUReplay$` 选择回放。最后用 `compare_coroot_replay.py report` 输出故障标签和原生检查结果。
+
+`tools/live_coroot_comparison.py` 为实时延迟测量预热同一二进制，通过 Docker 标准输入输入告警窗口数据，并把检查输出存进另一个 SQLite 数据库。两边使用相同的告警时点与后窗口预算。对照针对 Coroot CPU 审计本身，使用采集和速率适配，没有部署完整的 Coroot 采集、通知或 RCA 管线。原生告警与实验标签的映射详见报告。
+
 ## Agent 工具执行预算与审计
 
 本地执行器模拟 Agent 调用两个预登记工具。每次调用有独立的执行 ID、systemd 临时服务和 cgroup v2。CPU 配额限制可消耗的 CPU 时间，运行时限到达后 systemd 终止整个任务组。控制台的「工具审计」通过只读接口查看状态、最近读取的内核计数及任务组清理结果。

@@ -30,6 +30,10 @@ class EventStore:
                 );
                 CREATE INDEX IF NOT EXISTS event_alert_history
                     ON events (alert_key, sequence DESC);
+                CREATE TABLE IF NOT EXISTS alert_evidence_windows (
+                    event_id TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL
+                );
             """)
 
     @staticmethod
@@ -76,6 +80,18 @@ class EventStore:
         with closing(self.connect()) as db:
             latest = self.latest_status(db, key)
         return latest is not None and latest[1] in ("firing", "acknowledged")
+
+    def save_evidence_window(self, event_id, window):
+        payload = json.dumps(window, separators=(",", ":"), allow_nan=False)
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO alert_evidence_windows VALUES (?, ?) "
+                       "ON CONFLICT(event_id) DO NOTHING", (event_id, payload))
+
+    def evidence_window(self, event_id):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT payload FROM alert_evidence_windows WHERE event_id=?",
+                             (event_id,)).fetchone()
+        return json.loads(row[0]) if row else None
 
     def acknowledge(self, sequence):
         with closing(self.connect()) as db, db:

@@ -24,8 +24,10 @@ from pydantic import ValidationError
 
 from agent_audit import recent_runs
 from event_store import EventStore, utc_now
+from evidence_window import EvidenceWindow
+from cpu_diagnosis import RESOURCE_INTERVAL_NS, read_resource_snapshot
 from fleet import Fleet, FleetConfig, Heartbeat
-from kernel_evidence import read_kernel_evidence
+from kernel_evidence import read_flight_source, read_kernel_evidence
 from nightingale import NIGHTINGALE_BATCH
 from process_evidence import ProcessEvidence
 from rules_engine import RulesEngine
@@ -39,6 +41,7 @@ STORE = EventStore(Path(os.environ.get("MONITOR_DB_PATH", BACKEND_DIR / "data" /
 CONFIG = {}
 RULES = None
 EVIDENCE = None
+FLIGHT_RECORDER = None
 FLEET = None
 START_AT = time.monotonic()
 LAST_SAMPLE_AT = None
@@ -62,11 +65,44 @@ def read_disk():
 
 def publish_local_alert(event):
     rule = event["rule"]
+    window = None
+    trigger_ns = None
     if event["status"] == "firing" and rule["metric"] == "cpu" and rule["comparator"] == ">":
+        trigger_ns = time.monotonic_ns()
         event["process_evidence"] = EVIDENCE.for_alert() if EVIDENCE is not None else None
         if os.environ.get("MONITOR_KERNEL_EVIDENCE") == "1":
             event["kernel_evidence"] = read_kernel_evidence()
-    STORE.record([event], local=True)
+        window = FLIGHT_RECORDER
+        if window is not None and len(window.pending) < window.max_pending:
+            event["evidence_window"] = True
+    if STORE.record([event], local=True) and event.get("evidence_window") and window is not None:
+        window.begin(event["id"], trigger_ns)
+
+
+async def record_evidence_windows(window):
+    async def persist(completed):
+        for event_id, payload in completed:
+            try:
+                await run_in_threadpool(STORE.save_evidence_window, event_id, payload)
+            except sqlite3.Error:
+                LOGGER.exception("Unable to persist alert evidence window %s", event_id)
+    next_resource_ns = 0
+    try:
+        while True:
+            read_started_ns = time.monotonic_ns()
+            batch, snapshot = await run_in_threadpool(read_flight_source)
+            window.ingest_ring(batch)
+            window.ingest(snapshot)
+            if batch and batch["rows"] and read_started_ns >= next_resource_ns:
+                next_resource_ns = read_started_ns + RESOURCE_INTERVAL_NS
+                if read_started_ns - batch["rows"][-1][1] <= 1_000_000_000:
+                    resource_sample = await run_in_threadpool(
+                        read_resource_snapshot, batch["tid"], batch["generation_ns"])
+                    window.ingest_resource(resource_sample)
+            await persist(window.complete(read_started_ns))
+            await asyncio.sleep(window.interval)
+    finally:
+        await persist(window.complete(time.monotonic_ns(), stopping=True))
 
 
 async def sampler():
@@ -132,7 +168,7 @@ async def sweep_fleet(fleet):
 
 @asynccontextmanager
 async def lifespan(app):
-    global EVIDENCE, FLEET, RULES, START_AT, LAST_SAMPLE_AT
+    global EVIDENCE, FLEET, RULES, START_AT, LAST_SAMPLE_AT, FLIGHT_RECORDER
     START_AT = time.monotonic()
     LAST_SAMPLE_AT = None
     HISTORY.clear()
@@ -146,6 +182,7 @@ async def lifespan(app):
     RULES = RulesEngine(CONFIG, publish_fn=publish_local_alert)
     EVIDENCE = ProcessEvidence() if any(rule.metric == "cpu" and rule.comparator == ">"
                                       for rule in RULES.rules) else None
+    FLIGHT_RECORDER = EvidenceWindow() if os.environ.get("MONITOR_EVIDENCE_WINDOW") == "1" else None
     for rule in RULES.rules:
         rule.active = STORE.is_active(RULES.alert_key(rule))
     STORE.record([{
@@ -156,6 +193,8 @@ async def lifespan(app):
     tasks = [asyncio.create_task(sampler())]
     if EVIDENCE is not None:
         tasks.append(asyncio.create_task(sample_process_evidence(EVIDENCE)))
+    if FLIGHT_RECORDER is not None:
+        tasks.append(asyncio.create_task(record_evidence_windows(FLIGHT_RECORDER)))
     if FLEET.config.hosts:
         tasks.append(asyncio.create_task(sweep_fleet(FLEET)))
     try:
@@ -166,6 +205,7 @@ async def lifespan(app):
         for task in tasks:
             with suppress(asyncio.CancelledError):
                 await task
+        FLIGHT_RECORDER = None
 
 
 app = FastAPI(title="候鸟 · Linux CPU 调度诊断与告警平台", version="0.6", lifespan=lifespan)
@@ -256,6 +296,14 @@ def api_metrics():
 def api_events(limit: int = Query(50, ge=1, le=200)):
     events = STORE.recent(limit)
     return {"events": events, "count": len(events), "cursor": events[0]["sequence"] if events else 0}
+
+
+@app.get("/api/events/{event_id}/evidence-window")
+def api_evidence_window(event_id: str):
+    window = STORE.evidence_window(event_id)
+    if window is None:
+        raise HTTPException(404, "Evidence window not available")
+    return window
 
 
 @app.get("/api/alerts")
