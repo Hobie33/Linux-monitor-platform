@@ -292,6 +292,12 @@
         <ol id="evidenceList" class="evidence-list"></ol>
         <p id="evidenceNote" class="evidence-note"></p>
         <p id="kernelEvidenceNote" class="evidence-note" hidden></p>
+        <section id="alertEvidenceWindow" hidden>
+            <h3>告警前后调度证据</h3>
+            <p id="alertEvidenceStatus" class="evidence-note" role="status"></p>
+            <ul id="alertEvidenceSamples"></ul>
+            <button type="button" class="fleet-button" id="alertEvidenceRefresh">刷新证据</button>
+        </section>
     </dialog>
 
     <script>
@@ -796,6 +802,99 @@
              note.textContent = `在 ${evidence.logical_cpus} 个逻辑 CPU 上比较了 ${evidence.matched_processes}/${evidence.observed_processes} 个可读进程。该排名提供排查线索，根因需结合日志和业务情况验证。`;
          }
          dialog.showModal();
+         const windowSection = document.getElementById('alertEvidenceWindow');
+         windowSection.hidden = !evt.evidence_window;
+         windowSection.dataset.eventId = evt.id;
+         if (evt.evidence_window) {
+             document.getElementById('alertEvidenceRefresh').onclick = () => loadEvidenceWindow(evt.id);
+             loadEvidenceWindow(evt.id);
+         }
+     }
+
+     async function loadEvidenceWindow(eventId) {
+         const section = document.getElementById('alertEvidenceWindow');
+         const status = document.getElementById('alertEvidenceStatus');
+         const list = document.getElementById('alertEvidenceSamples');
+         list.replaceChildren();
+         status.textContent = '正在读取证据窗口…';
+         try {
+             const response = await fetch(`${API_BASE}/api/events/${encodeURIComponent(eventId)}/evidence-window`);
+             if (!response.ok) throw new Error(response.status === 404
+                 ? '证据窗口尚未完成或未能保存。' : '读取证据窗口失败。');
+             const capture = await response.json();
+             if (section.dataset.eventId !== eventId) return;
+             const before = capture.samples.filter(point => point.updated_ns <= capture.trigger_ns);
+             const after = capture.samples.filter(point => point.updated_ns > capture.trigger_ns);
+             const notes = [];
+             const quality = capture.capture_at_close;
+             if (quality?.source === 'kernel_ring') {
+                 notes.push('内核环逐次采集');
+                 if (quality.reader_missed_total) notes.push(`本次服务累计漏读 ${quality.reader_missed_total} 条`);
+                 if (quality.source_resets) notes.push(`本次服务采集模块重载 ${quality.source_resets} 次`);
+                 if (quality.unavailable_polls > (capture.capture_at_trigger?.unavailable_polls ?? 0)) {
+                     notes.push('告警后曾读取失败');
+                 }
+             } else {
+                 notes.push('最新值采样');
+             }
+             if (capture.capacity_truncated) notes.push('窗口已达容量上限');
+             if (!capture.complete) notes.push('采集提前终止');
+             status.textContent = `告警前 ${before.length} 点，告警后 ${after.length} 点。${notes.join(' · ')}`;
+             const diagnosis = capture.cpu_diagnosis;
+             if (diagnosis) {
+                 const labels = {competition: '同核竞争证据', throttling: 'CPU 配额限流证据',
+                                 mixed: '竞争与限流同时出现', inconclusive: '归因证据不足'};
+                 const reasons = {
+                     insufficient_resource_coverage: '资源采样覆盖不足或计数不可用',
+                     scope_changed: '线程、cgroup、CPU 或配额在窗口内发生变化',
+                     signals_in_separate_intervals: '竞争与限流出现在不同采样区间',
+                     ancestor_quota_unresolved: '检测到祖先 cgroup 配额，当前证据无法确定影响',
+                     weak_throttling_signal: '限流计数变化未达确认阈值',
+                     no_corroborated_signal: '当前窗口未同时满足判定条件',
+                 };
+                 const item = document.createElement('li');
+                 const details = [labels[diagnosis.label]];
+                 if (reasons[diagnosis.reason]) details.push(reasons[diagnosis.reason]);
+                 if (diagnosis.scope) {
+                     const {tid, cgroup, cpu} = diagnosis.scope;
+                     details.push(`线程 ${tid}，cgroup ${cgroup}${cpu == null ? '' : `，CPU ${cpu}`}`);
+                 }
+                 if (diagnosis.nr_throttled_delta != null) details.push(`限流 +${diagnosis.nr_throttled_delta} 次`);
+                 if (diagnosis.cpu_psi_some_usec_delta != null) {
+                     details.push(`cgroup CPU 压力 +${(diagnosis.cpu_psi_some_usec_delta / 1e3).toFixed(1)} ms`);
+                 }
+                 if (diagnosis.contention_signal_ms) details.push(`外部 CPU 繁忙与压力重叠 ${diagnosis.contention_signal_ms} ms`);
+                 item.textContent = details.join(' · ');
+                 if (diagnosis.intervals?.length) {
+                     const timeline = document.createElement('details');
+                     const summary = document.createElement('summary');
+                     summary.textContent = '查看资源证据时间线';
+                     timeline.appendChild(summary);
+                     const observations = document.createElement('ul');
+                     const metric = (value, unit) => value == null ? '无读数' : `${value}${unit}`;
+                     for (const point of diagnosis.intervals) {
+                         const row = document.createElement('li');
+                         const psiMs = point.cpu_psi_some_usec == null
+                             ? null : (point.cpu_psi_some_usec / 1000).toFixed(1);
+                         row.textContent = `相对告警 ${point.end_offset_ms} ms · 限流 ${metric(point.throttled_count, ' 次')} · cgroup CPU 压力 ${metric(psiMs, ' ms')} · 同核其他开销估计 ≥ ${metric(point.external_busy_pct_lower_bound, '%')}`;
+                         observations.appendChild(row);
+                     }
+                     timeline.appendChild(observations);
+                     item.appendChild(timeline);
+                 }
+                 list.appendChild(item);
+             }
+             for (const [label, points] of [['告警前', before], ['告警后', after]]) {
+                 if (!points.length) continue;
+                 const peak = points.reduce((left, right) => left.last_ns >= right.last_ns ? left : right);
+                 const offset = (peak.updated_ns - capture.trigger_ns) / 1e6;
+                 const item = document.createElement('li');
+                 item.textContent = `${label}峰值 ${(peak.last_ns / 1e6).toFixed(3)} ms，线程 ${peak.tid}，相对告警 ${offset.toFixed(1)} ms`;
+                 list.appendChild(item);
+             }
+         } catch (error) {
+             if (section.dataset.eventId === eventId) status.textContent = error.message;
+         }
      }
 
      function setEventHostScope(host) {
